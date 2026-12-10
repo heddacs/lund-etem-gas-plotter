@@ -546,9 +546,11 @@ GROWER_DEFAULT = {
          "P_Torr": 750, "gas_factor": 2.4, "in_ratio": True},
         {"name": "V dilution", "line": "V", "mfcs": "4", "type": "dilution", "gas_factor": 2.4},
         {"name": "V holder", "line": "V", "mfcs": "7", "type": "holder"},
-        {"name": "TMIn", "line": "III", "mfcs": "10", "type": "bubbler", "A": 3090, "B": 10.62, "T_C": 16,
-         "P_Torr": 998, "gas_factor": 0.5, "in_ratio": True},
-        {"name": "TMAl", "line": "III", "mfcs": "12", "type": "bubbler", "A": 2134, "B": 8.224, "T_C": 18,
+        {"name": "Cp2Fe", "line": "III", "mfcs": "10", "type": "bubbler", "T_C": 20,
+         "P_Torr": 750, "gas_factor": 0.5, "in_ratio": True},
+        # Preliminary: slope from two Cp2Mn points (0.008 Torr at 25 C, 0.033 Torr at 40 C), anchored at the
+        # estimated 0.038 Torr at 20 C for (MeCp)2Mn. Replace with the supplier's curve.
+        {"name": "(MeCp)2Mn", "line": "III", "mfcs": "12", "type": "bubbler", "A": 3831, "B": 11.65, "T_C": 20,
          "P_Torr": 750, "gas_factor": 0.5, "in_ratio": True},
         {"name": "III dilution", "line": "III", "mfcs": "5", "type": "dilution", "gas_factor": 0.5},
         {"name": "III holder", "line": "III", "mfcs": "8", "type": "holder"},
