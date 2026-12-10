@@ -27,7 +27,7 @@ PROJECT_FORMAT = "etem-plotter-project"
 EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "ymin_left", "ymin_right",
             "robust", "nplots", "gas_sp", "temp_sp"]
 PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|temp_sp|cmpexp|cmpelapsed)"
-                       r"(\d+_\d+|c\d+)$|^color(\d+_\d+|c\d+)\||^ncmp$")
+                       r"(\d+_\d+|c\d+)$|^color(\d+_\d+|c\d+)\||^(ncmp|cmp_sync)$")
 
 st.set_page_config(page_title="ETEM plotter", layout="wide")
 st.markdown("<style>.block-container{padding-top:1.5rem;max-width:100%}</style>", unsafe_allow_html=True)
@@ -309,7 +309,7 @@ def resolve_range(values, low, high, robust):
     return [low, high]
 
 
-def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, show_temp, compare_x):
+def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, show_temp, compare_x, forced=None):
     groups = []
     for entry in entries:
         if entry["unit_group"] not in groups:
@@ -354,17 +354,27 @@ def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, sh
                                xanchor="left", yanchor="top", font=dict(size=10, color=color))
     # The slider marker is added in the browser (see plot_html), so no Python round trip is needed.
     marker_xs = [float(tx(t)) if compare_x else str(t) for t in (marker_times or [])]
+    # Never show fractions of a second: hover and zoomed ticks use whole seconds, minutes or hours.
+    xaxis = dict(title="Elapsed time (h)", hoverformat=".2f") if compare_x else dict(
+        title=None, hoverformat="%b %d, %Y %H:%M:%S",
+        tickformatstops=[dict(dtickrange=[None, 60000], value="%H:%M:%S"),
+                         dict(dtickrange=[60000, 86400000], value="%H:%M"),
+                         dict(dtickrange=[86400000, None], value="%b %d")])
     layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
                   legend=dict(orientation="v", x=0.0, y=-0.2 if compare_x else -0.12, yanchor="top"),
-                  xaxis=dict(title="Elapsed time (h)" if compare_x else None),
+                  xaxis=xaxis,
                   yaxis=dict(title=dict(text=groups[0], standoff=8), rangemode="tozero", automargin=True))
     left = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[0]], *limits["left"])
+    if forced and limits["left"][1] <= 0 and groups[0] in forced:
+        left = forced[groups[0]]
     if left:
         layout["yaxis"]["range"] = left
     if len(groups) == 2:
         layout["yaxis2"] = dict(title=dict(text=groups[1], standoff=8), overlaying="y", side="right",
                                 showgrid=False, rangemode="tozero", automargin=True)
         right = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[1]], *limits["right"])
+        if forced and limits["right"][1] <= 0 and groups[1] in forced:
+            right = forced[groups[1]]
         if right:
             layout["yaxis2"]["range"] = right
     fig.update_layout(**layout)
@@ -444,7 +454,7 @@ def parse_choice(text):
     return kind, name
 
 
-def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None):
+def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=None):
     """One plot with its own series, colours and y-axis limits. `kid` namespaces its widget keys."""
     options = [f"{k}::{n}" for k, n in exp.series_options()]
     st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
@@ -482,7 +492,7 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None):
             return
         try:
             fig, marker_xs = build_figure(exp, entries, colors, exp.annotation_marks(chosen), limits, marker_times,
-                                          show_gas, show_temp, elapsed)
+                                          show_gas, show_temp, elapsed, forced)
         except ValueError as exc:
             st.error(str(exc))
             return
@@ -562,8 +572,7 @@ def experiment_view(i):
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
 
-@st.fragment
-def compare_panel(c):
+def compare_panel(c, forced=None):
     """A comparison plot that can draw from any loaded experiment (no image slider)."""
     loaded = {i: st.session_state[sk("state", i)] for i in range(int(count))
               if sk("state", i) in st.session_state and "experiment" in st.session_state[sk("state", i)]
@@ -582,7 +591,39 @@ def compare_panel(c):
     except ValueError as exc:
         st.error(str(exc))
         return
-    plot_panel(exp, f"c{c}", chosen, None, elapsed)
+    plot_panel(exp, f"c{c}", chosen, None, elapsed, forced=forced)
+
+
+compare_panel_fragment = st.fragment(compare_panel)
+
+
+def shared_ranges(n):
+    """One y-range per unit group covering every comparison plot, so equal units share a scale."""
+    values, robust = {}, False
+    for c in range(n):
+        kid = f"c{c}"
+        pick = st.session_state.get(sk("cmpexp", kid))
+        exp = st.session_state.get(sk("state", pick), {}).get("experiment") if pick is not None else None
+        if exp is None:
+            continue
+        robust = robust or bool(st.session_state.get(sk("robust", kid)))
+        try:
+            exp.bounds()
+            for text in st.session_state.get(sk("series", kid), []):
+                entry = exp.series(parse_choice(text))
+                if entry is not None:
+                    values.setdefault(entry["unit_group"], []).append(entry["values"])
+        except ValueError:
+            continue
+    ranges = {}
+    for group, parts in values.items():
+        data = pd.concat([pd.to_numeric(v, errors="coerce") for v in parts]).dropna()
+        if data.empty:
+            continue
+        low = min(0.0, float(data.min()))
+        high = float(data.quantile(0.995)) * 1.1 if robust else float(data.max())
+        ranges[group] = [low, high if high > low else low + 1.0]
+    return ranges
 
 
 # ---------------------------------------------------------------- projects
@@ -681,7 +722,14 @@ st.header("Compare experiments")
 n_cmp = st.number_input("Number of comparison plots", 0, 12, 0, key="ncmp",
                         help="Each plot can use any loaded experiment's series. Window and events follow that "
                              "experiment's settings above.")
+sync_y = st.checkbox("Same y-axis scale for the same unit in all comparison plots", False, key="cmp_sync",
+                     help="Plots with equal units (e.g. Flow) share one range covering all of them. A y max "
+                          "set in a plot's own limits still overrides it. Changes redraw the whole page.")
+forced = shared_ranges(int(n_cmp)) if sync_y else None
 for row in range(0, int(n_cmp), 2):
     for col, c in zip(st.columns(2), range(row, min(row + 2, int(n_cmp)))):
         with col:
-            compare_panel(c)
+            if sync_y:
+                compare_panel(c, forced)
+            else:
+                compare_panel_fragment(c)
