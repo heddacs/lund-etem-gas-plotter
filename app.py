@@ -3,16 +3,20 @@
 Local mode reads folders straight from disk (fast, nothing is copied). Upload mode keeps the
 files in the visitor's session memory only.
 """
+import base64
 import json
 import re
 import subprocess
 import sys
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
+from PIL import Image
 
 import etem_core as core
 
@@ -305,7 +309,7 @@ def resolve_range(values, low, high, robust):
     return [low, high]
 
 
-def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, show_temp, compare_x, revision):
+def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, show_temp, compare_x):
     groups = []
     for entry in entries:
         if entry["unit_group"] not in groups:
@@ -347,11 +351,9 @@ def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, sho
                           line=dict(color=color, width=1.2, dash="solid" if mark["is_note"] else "dash"))
             fig.add_annotation(x=x, y=1, yref="paper", text=mark["label"], showarrow=False, textangle=-90,
                                xanchor="left", yanchor="top", font=dict(size=10, color=color))
-    if marker_time is not None:
-        x = tx(marker_time)
-        fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line=dict(color="#e00000", width=2))
-    # uirevision keeps the current zoom while only the image slider moves.
-    layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified", uirevision=revision,
+    # The slider marker is added in the browser (see plot_html), so no Python round trip is needed.
+    marker_xs = [float(tx(t)) if compare_x else str(t) for t in (marker_times or [])]
+    layout = dict(height=430, margin=dict(l=70, r=70, t=10, b=10), hovermode="x unified",
                   legend=dict(orientation="v", x=0.0, y=-0.2 if compare_x else -0.12, yanchor="top"),
                   xaxis=dict(title="Elapsed time (h)" if compare_x else None),
                   yaxis=dict(title=groups[0], rangemode="tozero"))
@@ -364,7 +366,70 @@ def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, sho
         if right:
             layout["yaxis2"]["range"] = right
     fig.update_layout(**layout)
-    return fig
+    return fig, marker_xs
+
+
+def plot_html(fig, marker_xs, channel):
+    """Self-contained plot; a red line follows the image slider via a browser-side channel."""
+    body = fig.to_html(full_html=False, include_plotlyjs="cdn", div_id="gd", config={"displaylogo": False})
+    script = """<script>
+(function () {
+  const xs = %s, key = %s, gd = document.getElementById('gd');
+  if (!xs.length) return;
+  let line = null;
+  function put(k) {
+    const x = xs[Math.min(Math.max(k, 0), xs.length - 1)];
+    if (line === null) {
+      line = (gd.layout.shapes || []).length;
+      Plotly.relayout(gd, {['shapes[' + line + ']']: {type: 'line', x0: x, x1: x, y0: 0, y1: 1, yref: 'paper',
+                                                       line: {color: '#e00000', width: 2}}});
+    } else {
+      Plotly.relayout(gd, {['shapes[' + line + '].x0']: x, ['shapes[' + line + '].x1']: x});
+    }
+  }
+  function start() {
+    if (!gd.layout) { return setTimeout(start, 50); }
+    let saved = 0;
+    try { saved = +localStorage.getItem(key) || 0; } catch (e) {}
+    put(saved);
+    new BroadcastChannel(key).onmessage = e => put(e.data);
+  }
+  start();
+})();
+</script>""" % (json.dumps(marker_xs), json.dumps(channel))
+    return body + script
+
+
+def image_html(jpegs, names, times, channel):
+    return """<div style="font-family:sans-serif;font-size:13px">
+<img id="im" style="width:100%%;display:block"><input id="sl" type="range" min="0" max="%d" value="0"
+ style="width:100%%"><div id="cap"></div></div>
+<script>
+const imgs = %s, names = %s, times = %s, key = %s;
+const im = document.getElementById('im'), sl = document.getElementById('sl'), cap = document.getElementById('cap');
+const ch = new BroadcastChannel(key);
+function show(k) {
+  im.src = 'data:image/jpeg;base64,' + imgs[k];
+  cap.innerHTML = names[k] + '<br>' + times[k] + ' (' + (k + 1) + '/' + imgs.length + ')';
+}
+sl.oninput = () => { const k = +sl.value; ch.postMessage(k); try { localStorage.setItem(key, k); } catch (e) {}
+                     show(k); };
+let saved = 0;
+try { saved = Math.min(+localStorage.getItem(key) || 0, imgs.length - 1); } catch (e) {}
+sl.value = saved; show(saved);
+</script>""" % (len(jpegs) - 1, json.dumps(jpegs), json.dumps(names), json.dumps(times), json.dumps(channel))
+
+
+def encode_jpegs(state):
+    """JPEG-encode the binned images once per image set."""
+    if state.get("jpeg_key") != state["image_key"]:
+        out = []
+        for record in state["images"]:
+            buffer = BytesIO()
+            Image.fromarray(record["pixels"]).save(buffer, "JPEG", quality=88)
+            out.append(base64.b64encode(buffer.getvalue()).decode())
+        state["jpegs"], state["jpeg_key"] = out, state["image_key"]
+    return state["jpegs"]
 
 
 def short(name):
@@ -377,7 +442,7 @@ def parse_choice(text):
     return kind, name
 
 
-def plot_panel(exp, kid, chosen, marker, elapsed):
+def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None):
     """One plot with its own series, colours and y-axis limits. `kid` namespaces its widget keys."""
     options = [f"{k}::{n}" for k, n in exp.series_options()]
     st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
@@ -414,13 +479,12 @@ def plot_panel(exp, kid, chosen, marker, elapsed):
             st.info("Choose one or more series to plot (check the time window too).")
             return
         try:
-            revision = repr((selected, limits, elapsed, exp.start, exp.end, str(exp.date)))
-            fig = build_figure(exp, entries, colors, exp.annotation_marks(chosen), limits, marker, show_gas,
-                               show_temp, elapsed, revision)
+            fig, marker_xs = build_figure(exp, entries, colors, exp.annotation_marks(chosen), limits, marker_times,
+                                          show_gas, show_temp, elapsed)
         except ValueError as exc:
             st.error(str(exc))
             return
-        st.plotly_chart(fig, use_container_width=True, key=sk("plot", kid))
+        components.html(plot_html(fig, marker_xs, channel or f"etem-none-{kid}"), height=445)
 
 
 @st.fragment
@@ -446,9 +510,8 @@ def experiment_view(i):
 
     plot_col, image_col = st.columns([2, 1])
     images = state["images"]
-    # Plot first: the marker line follows the slider immediately, then the (slower) image is drawn.
-    position = min(int(st.session_state.get(sk("slider", i), 0)), len(images) - 1) if images else 0
-    marker = images[position]["time"] if images else None
+    marker_times = [r["time"] for r in images]
+    channel = f"etem-{i}-{len(images)}-{images[0]['time']:%Y%m%d%H%M%S}" if images else None
     exp.date = st.session_state.get(sk("date", i))
     exp.start = st.session_state.get(sk("start", i), "")
     exp.end = st.session_state.get(sk("end", i), "")
@@ -465,7 +528,7 @@ def experiment_view(i):
                 for p in range(int(st.session_state.get(sk("nplots", i), 1))):
                     if p:
                         st.divider()
-                    plot_panel(exp, i if p == 0 else f"{i}_{p}", shown, marker, compare)
+                    plot_panel(exp, i if p == 0 else f"{i}_{p}", shown, marker_times, compare, channel)
         w1, w2, w3, w4 = st.columns([1.2, 1, 1, 1])
         if st.session_state.get(sk("date", i)) is not None:
             exp.date = w1.date_input("Date", key=sk("date", i), on_change=reset_window, args=(i,))
@@ -491,11 +554,9 @@ def experiment_view(i):
 
     with image_col:
         if images:
-            record = images[position]
-            st.image(record["pixels"], use_container_width=True, clamp=True)
-            if len(images) > 1:
-                st.slider("Image", 0, len(images) - 1, key=sk("slider", i), label_visibility="collapsed")
-            st.caption(f"{record['name']}  \n{record['time']:%Y-%m-%d %H:%M:%S}  ({position + 1}/{len(images)})")
+            names = [r["name"] for r in images]
+            stamps = [f"{r['time']:%Y-%m-%d %H:%M:%S}" for r in images]
+            components.html(image_html(encode_jpegs(state), names, stamps, channel), height=620)
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
 
