@@ -332,6 +332,7 @@ def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, sh
             times, values = times.iloc[::step], values.iloc[::step]
         color = colors[entry["label"]]
         fig.add_scatter(x=tx(times), y=values, name=short(entry["label"]), mode="lines", yaxis=axis,
+                        hovertemplate="%{fullData.name} : %{y:.1f}<extra></extra>",
                         line=dict(color=color, width=2, shape="hv" if entry["step"] else "linear"))
         overlay = [] if entry["step"] else exp.setpoint_overlay(entry)
         overlay = overlay if (entry["kind"] == "gas" and show_gas) or (entry["kind"] == "workbook" and show_temp) \
