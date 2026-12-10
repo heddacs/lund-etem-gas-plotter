@@ -83,7 +83,7 @@ files with the upload boxes instead of folders.
   `etem_manual_annotations.json`. In the web app, download that file and load it again next time.
 - **Plots in this experiment**: add up to four plots per experiment.
 - **Compare experiments** (bottom of the page): build plots from any loaded experiment, two per row.
-- **Growers calculator** (top of the page): derived molar flows, partial pressures (MC1 and on-chip, with tilt correction) and V/III ratios, based on the group's growers calculator spreadsheet. Edit the MFC mapping and vapour-pressure A/B constants in the table. Bubbler temperature, pressure and holder tilt are set per experiment under the notes box. Defaults assume MC1 is in Pa; bubblers without A and B are skipped.
+- **Growers calculator** (top of the page): derived molar flows, partial pressures (MC1 and on-chip, with tilt correction) and V/III ratios, based on the group's growers calculator spreadsheet. Edit the MFC mapping and vapour-pressure A/B constants in the table. Bubblers on, their temperatures and the holder tilt are set per experiment in Experiment setup; bubbler pressure comes from the PC1/PC2 logs (bubbler series are skipped without them). Defaults assume MC1 is in Pa; bubblers without A and B are skipped.
 - **Elapsed hours on x-axis** (sidebar): align experiments from their own start time.
 - **Save project / Open project** (sidebar): keep your folders, series, colours and entries so you
   can continue later.

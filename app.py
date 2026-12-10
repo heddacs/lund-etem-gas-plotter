@@ -27,7 +27,7 @@ PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7
 PROJECT_FORMAT = "etem-plotter-project"
 EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "ymin_left", "ymin_right",
             "robust", "nplots", "gas_sp", "sp_manual",             "sp_sel", "notes",
-                        "setup_chip", "setup_tape", "setup_holder", "setup_holder_custom", "setup_tnight", "setup_custom", "setup_bubblers"]
+                        "setup_chip", "setup_tape", "setup_holder", "setup_lid", "setup_tnight", "setup_custom", "setup_bubblers"]
 PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|sp_manual|sp_sel|cmpexp|cmpelapsed)"
                        r"(\d+_\d+|c\d+)$|^(ncmp|cmp_sync)$")
 
@@ -48,7 +48,7 @@ def sk(name, i):
 
 
 # ---------------------------------------------------------------- growers calculator settings
-GROWER_KEY = re.compile(r"^(?:gT|gP)\|.+\d$|^tilt_[ab]\d+$")
+GROWER_KEY = re.compile(r"^gT\|.+\d$|^tilt_[ab]\d+$")
 
 
 def grower_config():
@@ -58,16 +58,15 @@ def grower_config():
 
 
 def grower_for(i):
-    """Project-wide sources with this experiment's bubblers (only those switched on), their temperatures/pressures, and its tilt."""
+    """Project-wide sources with this experiment's bubblers (only those switched on), their temperatures, and its tilt."""
     config = copy.deepcopy(grower_config())
     active = st.session_state.get(sk("setup_bubblers", i), [])
     config["rows"] = [r for r in config["rows"] if r.get("type") != "bubbler" or r["name"] in active]
     for row in config["rows"]:
         if row.get("type") == "bubbler":
-            for field, prefix in (("T_C", "gT"), ("P_Torr", "gP")):
-                value = st.session_state.get(sk(f"{prefix}|{row['name']}", i))
-                if value is not None:
-                    row[field] = value
+            value = st.session_state.get(sk(f"gT|{row['name']}", i))
+            if value is not None:
+                row["T_C"] = value
     return config, (st.session_state.get(sk("tilt_a", i), 0.0), st.session_state.get(sk("tilt_b", i), 0.0))
 
 
@@ -87,8 +86,9 @@ def grower_editor():
     with st.expander("Sources, MFC mapping and vapour pressure constants"):
         st.caption("Derived series appear in the Series list as '<source> molar flow', 'partial pressure (MC1)' "
                    "and '(chip)', plus the V/III ratios. Flow per line = holder x (source MFC / all MFCs on the "
-                   "line) x Pv/P for bubblers (log10(Pv/Torr) = B - A/T). Bubbler T and P here are defaults; set "
-                   "the real values per experiment next to its notes. Several MFCs of one source: '1+2'. "
+                   "line) x Pv/P for bubblers (log10(Pv/Torr) = B - A/T, P = logged PC1 for group V and PC2 for "
+                   "group III; bubblers on a line without a logged PC are skipped). Bubbler T here is a default; "
+                   "set the real values per experiment. Several MFCs of one source: '1+2'. "
                    "Bubblers without A and B are skipped.")
         unit = st.selectbox("Unit of the MC1 pressure log", list(core.PRESSURE_TO_PA), key="grower_unit")
         st.button("Reset table to defaults", key="grower_reset", on_click=reset_grower,
@@ -105,9 +105,10 @@ def grower_editor():
                 "A": st.column_config.NumberColumn("A", format="%g"),
                 "B": st.column_config.NumberColumn("B", format="%g"),
                 "T_C": st.column_config.NumberColumn("T (deg C)", format="%g"),
-                "P_Torr": st.column_config.NumberColumn("P bubbler (Torr)", format="%g"),
                 "gas_factor": st.column_config.NumberColumn("Gas factor", format="%g"),
-                "in_ratio": st.column_config.CheckboxColumn("In V/III")})
+                "in_ratio": st.column_config.CheckboxColumn(
+                    "In V/III", help="Count this source in the V/III ratio (group V sources on top, group III "
+                                     "sources below).")})
     rows = []
     for record in edited.to_dict("records"):
         row = {k: v for k, v in record.items() if v is not None and not (isinstance(v, float) and v != v)}
@@ -743,11 +744,11 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
 def experiment_notes_text(i, state, exp):
     """Plain-text lab notes: setup tags, bubblers, notes and the event log of one experiment."""
     get = lambda name: st.session_state.get(sk(name, i))
-    holder = (get("setup_holder_custom") or "").strip() or get("setup_holder") or ""
+    holder = get("setup_holder") or ""
     lines = [f"Experiment {i + 1}: {state.get('name', '')}", f"Date: {exp.date}",
              f"Window: {exp.start} - {exp.end}", "", "SETUP",
-             f"Chip: {get('setup_chip') or ''}", f"Holder: {holder}",
-             f"Heating tape, group III line (deg C): {'' if get('setup_tape') is None else get('setup_tape')}",
+             f"Chip: {get('setup_chip') or ''}", f"Holder: {holder}", f"Lid used: {'yes' if get('setup_lid') else 'no'}",
+             f"T heating tape (deg C): {'' if get('setup_tape') is None else get('setup_tape')}",
              f"T overnight (deg C): {'' if get('setup_tnight') is None else get('setup_tnight')}"]
     lines += [f"{f['name']}: {f['value']}" for f in get("setup_custom") or [] if f["name"].strip() or f["value"].strip()]
     lines += [f"Tilt alpha/beta (deg): {get('tilt_a') or 0} / {get('tilt_b') or 0}", "", "BUBBLERS ON"]
@@ -868,34 +869,29 @@ def experiment_view(i):
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
         with st.expander("Experiment setup", expanded=True):
-            s1, s2 = st.columns(2)
-            s1.text_input("Chip", key=sk("setup_chip", i), placeholder="Chip used")
-            s2.number_input("Heating tape, group III line (deg C)", value=None, step=5.0, format="%.0f",
-                            key=sk("setup_tape", i), placeholder="Empty = none")
             h1, h2 = st.columns(2)
             h1.selectbox("Holder", ["", "1", "2", "3", "4", "5", "6", "7", "8"], key=sk("setup_holder", i))
-            h2.text_input("Custom holder", key=sk("setup_holder_custom", i),
-                          placeholder="Overrides the number if filled in")
-            st.number_input("T overnight (deg C, optional)", value=None, step=5.0, format="%.0f",
-                            key=sk("setup_tnight", i), placeholder="Empty = not set")
-            custom_fields(i)
-            st.caption("Bubblers in use and holder tilt (used for partial pressures)")
+            h2.checkbox("Lid used", key=sk("setup_lid", i))
             bubblers = [r["name"] for r in grower_config()["rows"] if r.get("type") == "bubbler"]
             st.session_state[sk("setup_bubblers", i)] = [b for b in st.session_state.get(sk("setup_bubblers", i), [])
                                                          if b in bubblers]
             st.multiselect("Bubblers on in this experiment", bubblers, key=sk("setup_bubblers", i),
-                           help="Only bubblers that are on get molar flow and partial pressure series.")
+                           help="Only bubblers that are on get molar flow and partial pressure series. "
+                                "The bubbler pressure is taken from the PC logs (PC1 = group V, PC2 = group III).")
             for row in exp.grower["rows"]:
                 if row.get("type") == "bubbler":
-                    b1, b2 = st.columns(2)
-                    b1.number_input(f"{row['name']} bubbler T (deg C)", value=float(row.get("T_C") or 20.0),
+                    default = row.get("T_C")
+                    st.number_input(f"{row['name']} bubbler T (\u00b0C)", value=float(20.0 if default is None else default),
                                     step=1.0, format="%.1f", key=sk(f"gT|{row['name']}", i))
-                    b2.number_input(f"{row['name']} bubbler P (Torr, fallback)", value=float(row.get("P_Torr") or 750.0),
-                                    step=10.0, format="%.0f", key=sk(f"gP|{row['name']}", i),
-                                    help="Used only when the log has no PC1/PC2 (VPC) pressure for this line.")
+            st.caption("Optional info")
+            o1, o2, o3 = st.columns(3)
+            o1.text_input("Chip", key=sk("setup_chip", i))
+            o2.number_input("T heating tape (\u00b0C)", value=None, step=5.0, format="%.0f", key=sk("setup_tape", i))
+            o3.number_input("T overnight (\u00b0C)", value=None, step=5.0, format="%.0f", key=sk("setup_tnight", i))
             t1, t2 = st.columns(2)
             t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
             t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
+            custom_fields(i)
         st.text_area("Notes", key=sk("notes", i), height=150, placeholder="Notes about this experiment ...")
         notes_file_button(i, state, exp)
 

@@ -536,23 +536,24 @@ def _event_channel_changes(event):
 # ---------------------------------------------------------------- growers calculator (molar flows, partial pressures)
 # Follows the ETEM growers calculator: vapour pressure log10(p/Torr) = B - A/T, p/P in the bubbler,
 # partial pressure = molar fraction x reactor pressure, plus the tilt correction of the holder.
-GROWER_ROW_KEYS = ["name", "line", "mfcs", "type", "A", "B", "T_C", "P_Torr", "gas_factor", "in_ratio"]
+GROWER_ROW_KEYS = ["name", "line", "mfcs", "type", "A", "B", "T_C", "gas_factor", "in_ratio"]
 GROWER_DEFAULT = {
     "pressure_unit": "Pa",
     "rows": [
-        {"name": "AsH3", "line": "V", "mfcs": "1+2", "type": "hydride", "gas_factor": 0.861, "in_ratio": True},
+        {"name": "AsH3 (30)", "line": "V", "mfcs": "1", "type": "hydride", "gas_factor": 0.861, "in_ratio": True},
+        {"name": "AsH3 (100)", "line": "V", "mfcs": "2", "type": "hydride", "gas_factor": 0.861, "in_ratio": True},
         {"name": "PH3", "line": "V", "mfcs": "3", "type": "hydride", "gas_factor": 2.487, "in_ratio": True},
-        {"name": "TMSb", "line": "V", "mfcs": "9", "type": "bubbler", "A": 1709, "B": 7.73, "T_C": 20,
-         "P_Torr": 750, "gas_factor": 2.4, "in_ratio": True},
-        {"name": "V dilution", "line": "V", "mfcs": "4", "type": "dilution", "gas_factor": 2.4},
+        {"name": "TMSb", "line": "V", "mfcs": "9", "type": "bubbler", "A": 1709, "B": 7.73, "T_C": 5,
+         "gas_factor": 2.4, "in_ratio": True},
+        {"name": "V H2", "line": "V", "mfcs": "4", "type": "dilution", "gas_factor": 2.4},
         {"name": "V holder", "line": "V", "mfcs": "7", "type": "holder"},
-        {"name": "Cp2Fe", "line": "III", "mfcs": "10", "type": "bubbler", "T_C": 20,
-         "P_Torr": 750, "gas_factor": 0.5, "in_ratio": True},
+        {"name": "Cp2Fe", "line": "III", "mfcs": "10", "type": "bubbler", "T_C": 25,
+         "gas_factor": 0.5, "in_ratio": True},
         # Preliminary: slope from two Cp2Mn points (0.008 Torr at 25 C, 0.033 Torr at 40 C), anchored at the
         # estimated 0.038 Torr at 20 C for (MeCp)2Mn. Replace with the supplier's curve.
-        {"name": "(MeCp)2Mn", "line": "III", "mfcs": "12", "type": "bubbler", "A": 3831, "B": 11.65, "T_C": 20,
-         "P_Torr": 750, "gas_factor": 0.5, "in_ratio": True},
-        {"name": "III dilution", "line": "III", "mfcs": "5", "type": "dilution", "gas_factor": 0.5},
+        {"name": "(MeCp)2Mn", "line": "III", "mfcs": "12", "type": "bubbler", "A": 3831, "B": 11.65, "T_C": 25,
+         "gas_factor": 0.5, "in_ratio": True},
+        {"name": "III H2", "line": "III", "mfcs": "5", "type": "dilution", "gas_factor": 0.5},
         {"name": "III holder", "line": "III", "mfcs": "8", "type": "holder"},
     ],
 }
@@ -581,7 +582,7 @@ def grower_output_rows(rows):
     result = []
     for row in rows:
         if row.get("type") == "hydride" or (row.get("type") == "bubbler" and all(
-                _number(row.get(k)) is not None for k in ("A", "B", "T_C", "P_Torr")) and row.get("P_Torr")):
+                _number(row.get(k)) is not None for k in ("A", "B", "T_C"))):
             if str(row.get("name", "")).strip() and parse_mfcs(row.get("mfcs", "")):
                 result.append(row)
     return result
@@ -621,8 +622,8 @@ def compute_derived(matrix, pressure_pa, config, alpha=0.0, beta=0.0, line_torr=
     """{name: Series} of molar flows, partial pressures and V/III ratios over the rows of `matrix` (MFC flows, sccm).
 
     `pressure_pa` is the reactor (MC1) pressure in Pa on the same index, or None.
-    `line_torr` optionally maps "V"/"III" to the logged bubbler line pressure (Torr); the row's P_Torr
-    is used where the log is missing or not positive."""
+    `line_torr` maps "V"/"III" to the logged bubbler line pressure (PC1/PC2, Torr). Bubblers on a line without
+    a logged pressure are skipped, and the bubbler terms are undefined where the logged pressure is not positive."""
     rows = config["rows"]
     index = matrix.index
 
@@ -660,13 +661,12 @@ def compute_derived(matrix, pressure_pa, config, alpha=0.0, beta=0.0, line_torr=
         fraction = (lines[line]["inject"][id(row)] / lines[line]["total"]).fillna(0.0)
         carried = 1.0
         if row["type"] == "bubbler":
-            vapour_mbar = (1013.25 / 760.0) * 10 ** (float(row["B"]) - float(row["A"]) / (float(row["T_C"]) + 273.15))
-            bubbler_torr = pd.Series(float(row["P_Torr"]), index=index)
             logged = (line_torr or {}).get(line)
-            if logged is not None:
-                bubbler_torr = logged.where(logged > 0).fillna(bubbler_torr)
-            carried = vapour_mbar / (bubbler_torr * 1.33322368)
-        sccm = holders[line] * fraction * carried
+            if logged is None:
+                continue
+            vapour_mbar = (1013.25 / 760.0) * 10 ** (float(row["B"]) - float(row["A"]) / (float(row["T_C"]) + 273.15))
+            carried = vapour_mbar / (logged.where(logged > 0) * 1.33322368)
+        sccm = (holders[line] * fraction * carried).where(fraction > 0, 0.0)
         molar[id(row)] = sccm
         out[f"{row['name']} molar flow"] = sccm * 1e6 / 22400.0
         if pressure_pa is not None:
@@ -905,7 +905,7 @@ class Experiment:
         if self.has_manual_temperature_only:
             selections.append(("manual_temperature", "T set (manual)"))
         if self.grower and not self._mfc_matrix.empty:
-            selections += [("derived", n) for n in derived_names(self.grower, self._reactor_pressure() is not None)]
+            selections += [("derived", n) for n in derived_names(self._available_grower(), self._reactor_pressure() is not None)]
         return selections
 
     def default_series(self):
@@ -1004,6 +1004,21 @@ class Experiment:
                             "MFC": keys[mask].str.extract(r"MFC(\d+)", expand=False).astype(int).to_numpy(),
                             "Value": pd.to_numeric(gas.loc[mask, "Value_numeric"], errors="coerce").to_numpy()})
         return sub.pivot_table(index="Time", columns="MFC", values="Value", aggfunc="last").sort_index().ffill()
+
+    @cached_property
+    def _logged_lines(self):
+        """Lines whose bubbler pressure is logged: V (PC1 = VPC1) and/or III (PC2 = VPC2)."""
+        if self.gas.empty:
+            return set()
+        keys = set(self.gas["Key"].astype(str).unique())
+        return {line for line, pc in (("V", "VPC1"), ("III", "VPC2")) if f"gas.VPC.{pc}.Value" in keys}
+
+    def _available_grower(self):
+        """The grower config without bubblers whose line pressure is not logged."""
+        config = dict(self.grower)
+        config["rows"] = [r for r in config["rows"]
+                          if r.get("type") != "bubbler" or r.get("line") in self._logged_lines]
+        return config
 
     def _line_pressures_torr(self, index):
         """Logged bubbler line pressures {"V": PC1, "III": PC2} in Torr (the PCs log kPa), on `index`."""
