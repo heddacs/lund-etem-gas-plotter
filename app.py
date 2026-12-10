@@ -4,6 +4,8 @@ Local mode reads folders straight from disk (fast, nothing is copied). Upload mo
 files in the visitor's session memory only.
 """
 import json
+import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -55,9 +57,29 @@ def stat_key(paths):
     return tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
 
 
+ON_CLOUD = Path("/mount/src").exists()
+
+
+def browse(key):
+    """Open a native folder dialog (only possible when the app runs on the user's own computer)."""
+    code = ("import tkinter as tk\nfrom tkinter import filedialog\nr = tk.Tk()\nr.withdraw()\n"
+            "r.attributes('-topmost', True)\nprint(filedialog.askdirectory())")
+    try:
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300).stdout
+        if out.strip():
+            st.session_state[key] = str(Path(out.strip()))
+    except Exception:
+        pass
+
+
 with st.sidebar:
-    mode = st.radio("Data source", ["Local folders", "Upload"], key="mode",
-                    help="Local folders reads files directly from this computer: no upload, much faster.")
+    if ON_CLOUD:
+        mode = "Upload"
+        st.info("Running on the web: files must be uploaded. For fast folder access, run the app on your own "
+                "computer (see README).")
+    else:
+        mode = st.radio("Data source", ["Local folders", "Upload"], key="mode",
+                        help="Local folders reads files directly from this computer: no upload, much faster.")
     count = st.number_input("Number of experiments", 1, 6, 2, key="count")
     factor = st.selectbox("Image bin", [1, 2, 4, 8, 16, 32], index=4, key="factor",
                           help="Average NxN pixels of every TIFF; higher is faster and smaller.")
@@ -492,8 +514,10 @@ for i in range(int(count)):
         c1, c2, c3 = st.columns([3, 1, 3])
         c1.text_input("Data folder (gas log, pressure, temperature)", key=sk("folder", i),
                       placeholder=r"C:\data\250424\250424logs")
+        c1.button("Browse...", key=f"browse_folder{i}", on_click=browse, args=(sk("folder", i),))
         c2.text_input("Pattern", value="*", key=sk("pattern", i))
         c3.text_input("TEM image folder (optional)", key=sk("imgfolder", i), placeholder=r"C:\data\250424\250424I")
+        c3.button("Browse...", key=f"browse_img{i}", on_click=browse, args=(sk("imgfolder", i),))
     else:
         c1, c2 = st.columns(2)
         c1.file_uploader("Data files (gas log .csv, pressure .txt, temperature .xlsx)",
