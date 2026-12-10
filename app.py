@@ -26,7 +26,8 @@ PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7
            "#393b79", "#637939", "#843c39"]
 PROJECT_FORMAT = "etem-plotter-project"
 EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "ymin_left", "ymin_right",
-            "robust", "nplots", "gas_sp", "sp_manual", "sp_sel", "notes"]
+            "robust", "nplots", "gas_sp", "sp_manual",             "sp_sel", "notes",
+                        "setup_chip", "setup_tape", "setup_holder", "setup_holder_custom", "setup_other"]
 PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|sp_manual|sp_sel|cmpexp|cmpelapsed)"
                        r"(\d+_\d+|c\d+)$|^(ncmp|cmp_sync)$")
 
@@ -804,8 +805,17 @@ def experiment_view(i):
                             height=image_height + 75)
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
-        st.text_area("Notes", key=sk("notes", i), height=150, placeholder="Notes about this experiment ...")
-        with st.expander("Bubblers and holder tilt (partial pressures)"):
+        with st.expander("Experiment setup", expanded=True):
+            s1, s2 = st.columns(2)
+            s1.text_input("Chip", key=sk("setup_chip", i), placeholder="Chip used")
+            s2.number_input("Heating tape, group III line (deg C)", value=None, step=5.0, format="%.0f",
+                            key=sk("setup_tape", i), placeholder="Empty = none")
+            h1, h2 = st.columns(2)
+            h1.selectbox("Holder", ["", "1", "2", "3", "4", "5", "6", "7", "8"], key=sk("setup_holder", i))
+            h2.text_input("Custom holder", key=sk("setup_holder_custom", i),
+                          placeholder="Overrides the number if filled in")
+            st.text_input("Other constants", key=sk("setup_other", i), placeholder="Anything else that stayed fixed")
+            st.caption("Bubblers and holder tilt (used for partial pressures)")
             for row in exp.grower["rows"]:
                 if row.get("type") == "bubbler":
                     b1, b2 = st.columns(2)
@@ -817,6 +827,7 @@ def experiment_view(i):
             t1, t2 = st.columns(2)
             t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
             t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
+        st.text_area("Notes", key=sk("notes", i), height=150, placeholder="Notes about this experiment ...")
 
 def compare_panel(c, forced=None):
     """A comparison plot that can draw from any loaded experiment (no image slider)."""
