@@ -436,8 +436,8 @@ def collect_project():
         entry["colors"] = {k.split("|", 1)[1]: v for k, v in st.session_state.items()
                            if k.startswith(f"color{i}|")}
         name = state.get("name", f"Experiment {i + 1}")
-        entry["user_events"] = json.loads(core.manual_document_text(
-            "", name, st.session_state.get(sk("user", i), [])))["experiments"][name]
+        entry["user_events"] = [core.event_data(e) for e in st.session_state.get(sk("user", i), [])
+                                if isinstance(e, dict)]
         entry["name"] = name
         experiments.append(entry)
     return {"format": PROJECT_FORMAT, "version": 1, "mode": mode, "count": int(count), "factor": factor,

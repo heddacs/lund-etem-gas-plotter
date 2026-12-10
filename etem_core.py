@@ -490,7 +490,7 @@ def manual_document_text(existing_text, experiment, events):
     ordered = sorted((e for e in events if e.get("source") == "user"),
                      key=lambda e: (pd.Timestamp(e["time"]), annotation_label(e)))
     document["experiments"][experiment] = [event_data(e) for e in ordered]
-    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(document, ensure_ascii=False, indent=2, default=str) + "\n"
 
 
 def step_points(entries, start, end, plot_start, terminal):
