@@ -356,6 +356,7 @@ def build_figure(exp, entries, styles, marks, limits, marker_times, setpoints, c
                         hovertemplate="%{fullData.name} : %{y:.1f}<extra></extra>",
                         line=dict(color=style["color"], width=style["width"], dash=style["dash"],
                                   shape="hv" if entry["step"] else "linear"))
+    sp_style = setpoint_style()
     for kind, name in setpoints:
         group = core.unit_group(kind, name)
         if group not in groups:
@@ -363,10 +364,9 @@ def build_figure(exp, entries, styles, marks, limits, marker_times, setpoints, c
         overlay = exp.setpoint_points(kind, name, all_times.min(), all_times.max())
         if overlay:
             style = styles[short(name)]
-            dash = "dot" if style["dash"] in ("dash", "dashdot") else "dash"
             fig.add_scatter(x=tx(pd.Series([p[0] for p in overlay])), y=[p[1] for p in overlay], mode="lines",
                             yaxis="y" if group == groups[0] else "y2", showlegend=False, hoverinfo="skip",
-                            line=dict(color=style["color"], width=max(1.0, style["width"] * 0.75), dash=dash,
+                            line=dict(color=style["color"], width=sp_style["width"], dash=sp_style["dash"],
                                       shape="hv"))
     notes = []
     for mark in marks:
@@ -516,6 +516,18 @@ def channel_style(label, group):
     return styles[name]
 
 
+SP_DEFAULT = {"width": 1.5, "dash": "dash"}
+
+
+def setpoint_style():
+    return {**SP_DEFAULT, **st.session_state.get("sp_style", {})}
+
+
+def set_sp_style(key, field):
+    st.session_state.setdefault("sp_style", dict(SP_DEFAULT))[field] = st.session_state[key]
+    st.session_state["_style_changed"] = True
+
+
 def set_style(key, name, field):
     st.session_state["styles"][name][field] = st.session_state[key]
     st.session_state["_style_changed"] = True
@@ -599,7 +611,19 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
                                           "spikes do not squash the rest.")
                 limits = {"left": (lmin, lmax, robust), "right": (rmin, rmax, robust)}
             with setpoint_tab:
-                show = st.checkbox("Show setpoints (dashed lines)", True, key=sk("gas_sp", kid))
+                show = st.checkbox("Show setpoints", True, key=sk("gas_sp", kid))
+                sp = setpoint_style()
+                w_col, d_col = st.columns(2)
+                w_col.caption("Setpoint line thickness")
+                d_col.caption("Setpoint line type")
+                w_key, d_key = f"spsty{kid}|width|{sp['width']}", f"spsty{kid}|dash|{sp['dash']}"
+                w_col.number_input("Setpoint thickness", 0.5, 8.0, float(sp["width"]), 0.5, format="%.1f",
+                                   key=w_key, on_change=set_sp_style, args=(w_key, "width"),
+                                   label_visibility="collapsed")
+                codes = list(DASHES.values())
+                d_col.selectbox("Setpoint type", codes, codes.index(sp["dash"]),
+                                format_func=lambda c: list(DASHES)[codes.index(c)], key=d_key,
+                                on_change=set_sp_style, args=(d_key, "dash"), label_visibility="collapsed")
                 with st.expander("Advanced: choose which setpoints to show"):
                     manual = st.checkbox("Choose manually (otherwise the setpoints of the plotted channels)",
                                          False, key=sk("sp_manual", kid))
@@ -777,6 +801,7 @@ def collect_project():
     return {"format": PROJECT_FORMAT, "version": 1, "mode": mode, "count": int(count), "factor": factor,
             "compare": compare, "align": align, "experiments": experiments,
             "styles": st.session_state.get("styles", {}),
+            "setpoint_style": st.session_state.get("sp_style", {}),
             "panels": {k: v for k, v in st.session_state.items() if PANEL_KEY.match(k)}}
 
 
@@ -788,6 +813,7 @@ def apply_project(project):
               "align": project.get("align", True)}
     values["styles"] = {n: {"color": "#1f77b4", "width": 2.0, "dash": "solid", **s}
                         for n, s in (project.get("styles") or {}).items()}
+    values["sp_style"] = {**SP_DEFAULT, **(project.get("setpoint_style") or {})}
     for key, value in (project.get("panels") or {}).items():
         if PANEL_KEY.match(key):
             values[key] = value
