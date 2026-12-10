@@ -29,7 +29,7 @@ EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax
             "robust", "nplots", "gas_sp", "sp_manual",             "sp_sel", "notes",
                         "setup_chip", "setup_tape", "setup_holder", "setup_lid", "setup_tnight", "setup_custom", "setup_bubblers"]
 PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|sp_manual|sp_sel|cmpexp|cmpelapsed)"
-                       r"(\d+_\d+|c\d+)$|^(ncmp|cmp_sync)$")
+                       r"(\d+_\d+|c\d+)$|^(ncmp|cmp_sync|cmp_elapsed)$")
 
 st.set_page_config(page_title="ETEM plotter", layout="wide")
 st.markdown("<style>.block-container{padding-top:1.5rem;max-width:100%}</style>", unsafe_allow_html=True)
@@ -72,7 +72,6 @@ def grower_for(i):
 
 def reset_grower():
     st.session_state["grower"] = copy.deepcopy(core.GROWER_DEFAULT)
-    st.session_state["grower_unit"] = core.GROWER_DEFAULT["pressure_unit"]
     st.session_state["grower_ver"] = st.session_state.get("grower_ver", 0) + 1
 
 
@@ -88,9 +87,8 @@ def grower_editor():
                    "and '(chip)', plus the V/III ratios. Flow per line = holder x (source MFC / all MFCs on the "
                    "line) x Pv/P for bubblers (log10(Pv/Torr) = B - A/T, P = logged PC1 for group V and PC2 for "
                    "group III; bubblers on a line without a logged PC are skipped). Bubbler T here is a default; "
-                   "set the real values per experiment. Several MFCs of one source: '1+2'. "
+                   "set the real values per experiment.                    "
                    "Bubblers without A and B are skipped.")
-        unit = st.selectbox("Unit of the MC1 pressure log", list(core.PRESSURE_TO_PA), key="grower_unit")
         st.button("Reset table to defaults", key="grower_reset", on_click=reset_grower,
                   help="Replaces the table with the built-in sources (needed if an old project still has "
                        "older source names).")
@@ -99,7 +97,7 @@ def grower_editor():
             column_config={
                 "name": st.column_config.TextColumn("Name"),
                 "line": st.column_config.SelectboxColumn("Line", options=["V", "III"], required=True),
-                "mfcs": st.column_config.TextColumn("MFC(s)"),
+                "mfcs": st.column_config.TextColumn("MFC"),
                 "type": st.column_config.SelectboxColumn(
                     "Type", options=["hydride", "bubbler", "dilution", "holder"], required=True),
                 "A": st.column_config.NumberColumn("A", format="%g"),
@@ -116,7 +114,7 @@ def grower_editor():
             row["in_ratio"] = bool(row.get("in_ratio", False))
             rows.append(row)
     config["rows"] = rows
-    config["pressure_unit"] = unit
+    config["pressure_unit"] = "Pa"
 
 # ---------------------------------------------------------------- cached loaders (local mode)
 @st.cache_resource(max_entries=40, show_spinner=False)
@@ -478,8 +476,8 @@ def build_figure(exp, entries, styles, marks, limits, marker_times, setpoints, c
         tickformatstops=[dict(dtickrange=[None, 60000], value="%H:%M:%S"),
                          dict(dtickrange=[60000, 86400000], value="%H:%M"),
                          dict(dtickrange=[86400000, None], value="%b %d")])
-    layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
-                  legend=dict(orientation="v", x=0.0, y=-0.2 if compare_x else -0.12, yanchor="top"),
+    layout = dict(height=430,     margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
+                      legend=dict(orientation="h", x=1, xanchor="right", y=1.0, yanchor="bottom"),
                   xaxis=xaxis,
                   yaxis=dict(title=dict(text=groups[0], standoff=8), rangemode="tozero", automargin=True))
     left = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[0]], *limits["left"])
@@ -653,7 +651,7 @@ def parse_choice(text):
     return kind, name
 
 
-def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=None):
+def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=None, design=True):
     """One plot with its own series, y-axis limits and setpoints. `kid` namespaces its widget keys."""
     options = [f"{k}::{n}" for k, n in exp.series_options()]
     st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
@@ -676,11 +674,16 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
         candidates = exp.setpoint_candidates()
         automatic = [c for c in candidates if any(e["kind"] == c[0] and e["name"] == c[1] for e in entries)]
         encode = lambda c: f"{c[0]}::{c[1]}"
-        with st.expander("Design, y-axis and setpoints"):
-            design, yaxis, setpoint_tab = st.tabs(["Design", "Y-axis", "Setpoints"])
-            with design:
-                st.caption("Style changes apply to that channel everywhere in the project.")
-                for entry in entries:
+        with st.expander("Design, y-axis and setpoints" if design else "Y-axis and setpoints"):
+            if design:
+                design_tab, yaxis, setpoint_tab = st.tabs(["Design", "Y-axis", "Setpoints"])
+            else:
+                yaxis, setpoint_tab = st.tabs(["Y-axis", "Setpoints"])
+                design_tab = st.container()
+            with design_tab:
+                if design:
+                    st.caption("Style changes apply to that channel everywhere in the project.")
+                for entry in (entries if design else []):
                     name = short(entry["label"])
                     style = styles[name]
                     c0, c1, c2, c3 = st.columns([1, 1, 1, 1])
@@ -869,7 +872,7 @@ def experiment_view(i):
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
         with st.expander("Experiment setup", expanded=True):
-            h1, h2 = st.columns(2)
+            h1, h2 = st.columns(2, vertical_alignment="bottom")
             h1.selectbox("Holder", ["", "1", "2", "3", "4", "5", "6", "7", "8"], key=sk("setup_holder", i))
             h2.checkbox("Lid used", key=sk("setup_lid", i))
             bubblers = [r["name"] for r in grower_config()["rows"] if r.get("type") == "bubbler"]
@@ -888,6 +891,13 @@ def experiment_view(i):
             o1.text_input("Chip", key=sk("setup_chip", i))
             o2.number_input("T heating tape (\u00b0C)", value=None, step=5.0, format="%.0f", key=sk("setup_tape", i))
             o3.number_input("T overnight (\u00b0C)", value=None, step=5.0, format="%.0f", key=sk("setup_tnight", i))
+            suggestion = exp.overnight_temperature()
+            if suggestion is not None:
+                value, when = suggestion
+                s1, s2 = st.columns([3, 1], vertical_alignment="center")
+                s1.caption(f"Suggested from Data+ ({when:%d %b %H:%M}): {value:.0f} \u00b0C")
+                s2.button("Use", key=sk("use_tnight", i), on_click=st.session_state.__setitem__,
+                          args=(sk("setup_tnight", i), round(value)))
             t1, t2 = st.columns(2)
             t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
             t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
@@ -906,7 +916,7 @@ def compare_panel(c, forced=None):
     head1, head2 = st.columns([2, 1])
     pick = head1.selectbox("Experiment", list(loaded), key=sk("cmpexp", f"c{c}"),
                            format_func=lambda i: f"{i + 1}: {loaded[i]['name']}")
-    elapsed = head2.checkbox("Elapsed hours", True, key=sk("cmpelapsed", f"c{c}"))
+    elapsed = st.session_state.get("cmp_elapsed", True)
     exp = loaded[pick]["experiment"]
     chosen = set(st.session_state.get(sk("events", pick), []))
     try:
@@ -914,7 +924,50 @@ def compare_panel(c, forced=None):
     except ValueError as exc:
         st.error(str(exc))
         return
-    plot_panel(exp, f"c{c}", chosen, None, elapsed, forced=forced)
+    plot_panel(exp, f"c{c}", chosen, None, elapsed, forced=forced, design=False)
+    if compare_signature(int(st.session_state.get("ncmp", 0))) != st.session_state.get("_cmp_sig"):
+        st.rerun()
+
+
+def compare_entries(n):
+    """Unique channels plotted in any comparison plot: {short name: (label, unit group)}."""
+    found = {}
+    for c in range(n):
+        pick = st.session_state.get(sk("cmpexp", f"c{c}"))
+        exp = st.session_state.get(sk("state", pick), {}).get("experiment") if pick is not None else None
+        if exp is None:
+            continue
+        for text in st.session_state.get(sk("series", f"c{c}"), []):
+            try:
+                entry = exp.series(parse_choice(text))
+            except ValueError:
+                continue
+            if entry is not None:
+                found.setdefault(short(entry["label"]), (entry["label"], entry["unit_group"]))
+    return found
+
+
+def compare_signature(n):
+    return tuple(sorted(compare_entries(n)))
+
+
+def compare_design(n):
+    """One design box for every channel plotted in the comparison plots."""
+    found = compare_entries(n)
+    st.session_state["_cmp_sig"] = tuple(sorted(found))
+    if not found:
+        return
+    with st.expander("Design of the plotted series (applies to all comparison plots)"):
+        st.caption("Style changes apply to that channel everywhere in the project.")
+        for name, (label, group) in found.items():
+            style = channel_style(label, group)
+            c0, c1, c2, c3 = st.columns([1, 1, 1, 1])
+            c0.markdown(f"**{name}**")
+            style_widget(c1, "color", name, "color", style["color"], "cmp")
+            style_widget(c2, "width", name, "width", style["width"], "cmp")
+            style_widget(c3, "dash", name, "dash", style["dash"], "cmp")
+    if st.session_state.pop("_style_changed", False):
+        st.rerun()
 
 
 compare_panel_fragment = st.fragment(compare_panel)
@@ -984,7 +1037,7 @@ def apply_project(project):
     values["sp_style"] = {**SP_DEFAULT, **(project.get("setpoint_style") or {})}
     if project.get("grower"):
         values["grower"] = {**copy.deepcopy(core.GROWER_DEFAULT), **project["grower"]}
-        values["grower_unit"] = values["grower"].get("pressure_unit", "Pa")
+        values["grower"]["pressure_unit"] = "Pa"
         values["grower_ver"] = st.session_state.get("grower_ver", 0) + 1
     for key, value in (project.get("grower_experiments") or {}).items():
         if GROWER_KEY.match(key):
@@ -1061,6 +1114,8 @@ n_cmp = st.number_input("Number of comparison plots", 0, 12, 0, key="ncmp",
 sync_y = st.checkbox("Same y-axis scale for the same unit in all comparison plots", False, key="cmp_sync",
                      help="Plots with equal units (e.g. Flow) share one range covering all of them. A y max "
                           "set in a plot's own limits still overrides it. Changes redraw the whole page.")
+st.checkbox("Elapsed hours", True, key="cmp_elapsed", help="Use hours since the start of each window as x-axis.")
+compare_design(int(n_cmp))
 forced = shared_ranges(int(n_cmp)) if sync_y else None
 for row in range(0, int(n_cmp), 2):
     for col, c in zip(st.columns(2), range(row, min(row + 2, int(n_cmp)))):

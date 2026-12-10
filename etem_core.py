@@ -992,6 +992,28 @@ class Experiment:
                 "unit_group": unit_group(kind, name), "times": data["Time"].reset_index(drop=True),
                 "values": data["Value"].reset_index(drop=True), "step": False}
 
+    def overnight_temperature(self, hour=5, max_gap_hours=1.0):
+        """(temperature, time) read from the temperature (Data+) files at `hour`:00 on the morning after the
+        experiment date, or None when no reading lies within `max_gap_hours` of that time."""
+        source = self.source_of("workbook")
+        day = self.effective_date
+        if source is None or day is None:
+            return None
+        column = measured_temperature_column(source) or temperature_columns(source)[2]
+        time_column = source_time_column(source)
+        if column is None or time_column is None:
+            return None
+        readings = pd.DataFrame({"Time": self.times(source, time_column),
+                                 "T": pd.to_numeric(source["df"][column], errors="coerce")}).dropna()
+        if readings.empty:
+            return None
+        target = pd.Timestamp(day).normalize() + pd.Timedelta(days=1, hours=hour)
+        gap = (readings["Time"] - target).abs()
+        best = gap.idxmin()
+        if gap.loc[best] > pd.Timedelta(hours=max_gap_hours):
+            return None
+        return float(readings.loc[best, "T"]), readings.loc[best, "Time"]
+
     @cached_property
     def _mfc_matrix(self):
         """MFC flows (sccm) with one column per MFC number, forward-filled over all log timestamps."""
