@@ -32,7 +32,7 @@ Unzip it somewhere you can find it, for example `C:\ETEM-plotter`.
 Open the unzipped folder and double-click **`run.bat`**.
 
 - The first start installs what the app needs and takes a few minutes. Later starts take seconds.
-- A black window opens. Leave it open while you use the app.
+- The terminal will open. Leave it open while you use the app.
 - Your web browser opens the app at http://localhost:8501. If it does not, type that address in
   yourself.
 
@@ -41,7 +41,7 @@ Under *Experiment 1*, click **Browse...** and choose the data folder (and, optio
 image folder). The plot appears. Use *Number of experiments* in the sidebar to add more rows.
 
 **5. Stop it**
-Close the black window.
+Close the terminal.
 
 ### If it does not start
 
