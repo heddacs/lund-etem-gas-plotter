@@ -327,7 +327,7 @@ def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, sho
             step = max(1, len(times) // MAX_POINTS)
             times, values = times.iloc[::step], values.iloc[::step]
         color = colors[entry["label"]]
-        fig.add_scatter(x=tx(times), y=values, name=entry["label"], mode="lines", yaxis=axis,
+        fig.add_scatter(x=tx(times), y=values, name=short(entry["label"]), mode="lines", yaxis=axis,
                         line=dict(color=color, width=2, shape="hv" if entry["step"] else "linear"))
         overlay = [] if entry["step"] else exp.setpoint_overlay(entry)
         overlay = overlay if (entry["kind"] == "gas" and show_gas) or (entry["kind"] == "workbook" and show_temp) \
@@ -349,7 +349,7 @@ def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, sho
                                xanchor="left", yanchor="top", font=dict(size=10, color=color))
     if marker_time is not None:
         x = tx(marker_time)
-        fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line=dict(color="#8a2be2", width=2))
+        fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line=dict(color="#e00000", width=2))
     # uirevision keeps the current zoom while only the image slider moves.
     layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified", uirevision=revision,
                   legend=dict(orientation="v", x=0.0, y=-0.2 if compare_x else -0.12, yanchor="top"),
@@ -367,6 +367,11 @@ def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, sho
     return fig
 
 
+def short(name):
+    """gas.MFC.MFC7.Value -> MFC7.Value"""
+    return re.sub(r"^gas\.(?:MFC|VPC|PT|VC)\.", "", name)
+
+
 def parse_choice(text):
     kind, name = text.split("::", 1)
     return kind, name
@@ -377,7 +382,7 @@ def plot_panel(exp, kid, chosen, marker, elapsed):
     options = [f"{k}::{n}" for k, n in exp.series_options()]
     st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
     plot_box = st.container()
-    selected = st.multiselect("Series", options, key=sk("series", kid), format_func=lambda t: parse_choice(t)[1])
+    selected = st.multiselect("Series", options, key=sk("series", kid), format_func=lambda t: short(parse_choice(t)[1]))
     entries = [s for s in (exp.series(parse_choice(t)) for t in selected) if s is not None]
     colors = {}
     limits = {"left": (0.0, 0.0), "right": (0.0, 0.0)}
@@ -389,13 +394,13 @@ def plot_panel(exp, kid, chosen, marker, elapsed):
             for n, entry in enumerate(entries):
                 default = core.OVERLAY_COLORS["Temperature"] if entry["unit_group"] == "Temperature" \
                     else PALETTE[n % len(PALETTE)]
-                colors[entry["label"]] = columns[n % 4].color_picker(entry["label"], default,
+                colors[entry["label"]] = columns[n % 4].color_picker(short(entry["label"]), default,
                                                                      key=f"color{kid}|{entry['label']}")
             a, b, c, d = st.columns(4)
             lmin = a.number_input("Left y min", value=0.0, key=sk("ymin_left", kid))
-            lmax = b.number_input("Left y max (0 = auto)", 0.0, key=sk("ymax_left", kid))
+            lmax = b.number_input("Left y max", 0.0, key=sk("ymax_left", kid), help="0 = automatic")
             rmin = c.number_input("Right y min", value=0.0, key=sk("ymin_right", kid))
-            rmax = d.number_input("Right y max (0 = auto)", 0.0, key=sk("ymax_right", kid))
+            rmax = d.number_input("Right y max", 0.0, key=sk("ymax_right", kid), help="0 = automatic")
             e, f, g = st.columns(3)
             robust = e.checkbox("Auto range ignores extreme values", False, key=sk("robust", kid),
                                 help="When max is 0, fit the axis to the 99.5th percentile so a few spikes "
@@ -441,8 +446,26 @@ def experiment_view(i):
 
     plot_col, image_col = st.columns([2, 1])
     images = state["images"]
+    # Plot first: the marker line follows the slider immediately, then the (slower) image is drawn.
+    position = min(int(st.session_state.get(sk("slider", i), 0)), len(images) - 1) if images else 0
+    marker = images[position]["time"] if images else None
+    exp.date = st.session_state.get(sk("date", i))
+    exp.start = st.session_state.get(sk("start", i), "")
+    exp.end = st.session_state.get(sk("end", i), "")
     with plot_col:
         panels_box = st.container()
+        try:
+            exp.bounds()
+        except ValueError:
+            pass  # reported below, next to the window controls
+        else:
+            known = {e["key"] for e in exp.events}
+            shown = {k for k in st.session_state.get(sk("events", i), []) if k in known}
+            with panels_box:
+                for p in range(int(st.session_state.get(sk("nplots", i), 1))):
+                    if p:
+                        st.divider()
+                    plot_panel(exp, i if p == 0 else f"{i}_{p}", shown, marker, compare)
         w1, w2, w3, w4 = st.columns([1.2, 1, 1, 1])
         if st.session_state.get(sk("date", i)) is not None:
             exp.date = w1.date_input("Date", key=sk("date", i), on_change=reset_window, args=(i,))
@@ -466,10 +489,8 @@ def experiment_view(i):
             annotation_forms(i, state)
         st.number_input("Plots in this experiment", 1, 4, 1, key=sk("nplots", i))
 
-    position = 0
     with image_col:
         if images:
-            position = min(int(st.session_state.get(sk("slider", i), 0)), len(images) - 1)
             record = images[position]
             st.image(record["pixels"], use_container_width=True, clamp=True)
             if len(images) > 1:
@@ -477,13 +498,6 @@ def experiment_view(i):
             st.caption(f"{record['name']}  \n{record['time']:%Y-%m-%d %H:%M:%S}  ({position + 1}/{len(images)})")
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
-    marker = images[position]["time"] if images else None
-    with panels_box:
-        for p in range(int(st.session_state.get(sk("nplots", i), 1))):
-            if p:
-                st.divider()
-            plot_panel(exp, i if p == 0 else f"{i}_{p}", set(chosen), marker, compare)
-
 
 @st.fragment
 def compare_panel(c):
