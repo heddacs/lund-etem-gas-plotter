@@ -1,7 +1,7 @@
 # ETEM gas, temperature and image plotter
 
 Plot environmental-TEM experiment data in your browser: gas flows, pressure, temperature and TEM
-images. Drag the image slider and a red line in the plot shows when each image was taken.
+images. Drag the image slider and a blue line in the plot shows when each image was taken.
 
 ## What it reads
 

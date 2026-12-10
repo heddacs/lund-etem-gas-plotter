@@ -500,7 +500,7 @@ def build_figure(exp, entries, styles, marks, limits, marker_times, setpoints, c
 
 
 def plot_html(fig, marker_xs, channel):
-    """Self-contained plot; a red line follows the image slider via a browser-side channel."""
+    """Self-contained plot; a blue line (same colour as the slider) follows the image slider via a browser-side channel."""
     body = fig.to_html(full_html=False, include_plotlyjs="cdn", div_id="gd", config={"displaylogo": False})
     script = """<div id="tip" style="position:fixed;display:none;pointer-events:none;z-index:10;background:#fff;
 border:1px solid #888;border-radius:4px;padding:4px 8px;font:12px sans-serif;white-space:pre-line;
@@ -537,7 +537,7 @@ box-shadow:0 1px 4px rgba(0,0,0,.3)"></div>
     if (line === null) {
       line = (gd.layout.shapes || []).length;
       Plotly.relayout(gd, {['shapes[' + line + ']']: {type: 'line', x0: x, x1: x, y0: 0, y1: 1, yref: 'paper',
-                                                       line: {color: '#e00000', width: 2}}});
+                                                       line: {color: '#0b6bff', width: 2}}});
     } else {
       Plotly.relayout(gd, {['shapes[' + line + '].x0']: x, ['shapes[' + line + '].x1']: x});
     }
@@ -558,7 +558,7 @@ box-shadow:0 1px 4px rgba(0,0,0,.3)"></div>
 def image_html(jpegs, names, times, channel, image_height):
     return """<div style="font-family:sans-serif;font-size:13px">
 <img id="im" style="width:100%%;max-height:%dpx;object-fit:contain;display:block"><input id="sl" type="range" min="0" max="%d" value="0"
- style="width:100%%"><div id="cap"></div></div>
+ style="width:100%%;accent-color:#0b6bff"><div id="cap"></div></div>
 <script>
 const imgs = %s, names = %s, times = %s, key = %s;
 const im = document.getElementById('im'), sl = document.getElementById('sl'), cap = document.getElementById('cap');
