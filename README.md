@@ -63,7 +63,7 @@ The Browse buttons need Tk (`python3-tk` on Linux); otherwise type the folder pa
 
 ## Alternative: the web app
 
-If you cannot install Python, use the hosted web app (link provided by the maintainer). Convert your
+If you cannot install Python, use the hosted [web app](https://lund-etem-gas-plotter.streamlit.app/). Convert your
 images to TIFF first (step 4 above), then choose the
 files with the upload boxes instead of folders.
 
