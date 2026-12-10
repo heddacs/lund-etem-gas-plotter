@@ -10,7 +10,7 @@ images. Drag the image slider and a red line in the plot shows when each image w
 | Gas log | `.csv` |
 | Pressure | `.txt` |
 | Temperature | `.xlsx` |
-| TEM images | `.tif` / `.tiff` (acquisition time is read from the file) |
+| TEM images | `.tif` / `.tiff`, converted from `.dm4` (see step 4 below); acquisition time is read from the file |
 
 Put one experiment's gas, pressure and temperature files in one folder, and its TIFF images in
 another.
@@ -36,11 +36,16 @@ Open the unzipped folder and double-click **`run.bat`**.
 - Your web browser opens the app at http://localhost:8501. If it does not, type that address in
   yourself.
 
-**4. Load your data**
+**4. Prepare your TEM images (once per dataset)**
+The app reads TIFF files, not `.dm4`. Convert your `.dm4` images first: in Digital Micrograph choose
+batch convert (**Ctrl+B**) and save them as **TIFF** into one folder per experiment. The acquisition
+time is read from the converted TIFF files.
+
+**5. Load your data**
 Under *Experiment 1*, click **Browse...** and choose the data folder (and, optionally, the TEM
 image folder). The plot appears. Use *Number of experiments* in the sidebar to add more rows.
 
-**5. Stop it**
+**6. Stop it**
 Close the terminal.
 
 ### If it does not start
@@ -49,7 +54,7 @@ Close the terminal.
 |---|---|
 | "Python was not found" | Reinstall Python and tick **Add python.exe to PATH**, then run `run.bat` again. |
 | Nothing opens in the browser | Open http://localhost:8501 manually. |
-| "Port 8501 is already in use" | The app is already running in another black window. Close it and start again. |
+| "Port 8501 is already in use" | The app is already running in another terminal window. Close it and start again. |
 | Windows blocks `run.bat` | Right-click it, choose **Properties**, tick **Unblock**, then try again. |
 
 macOS / Linux: in a terminal in the app folder run
@@ -58,7 +63,8 @@ The Browse buttons need Tk (`python3-tk` on Linux); otherwise type the folder pa
 
 ## Alternative: the web app
 
-If you cannot install Python, use the hosted web app (link provided by the maintainer). Choose the
+If you cannot install Python, use the hosted web app (link provided by the maintainer). Convert your
+images to TIFF first (step 4 above), then choose the
 files with the upload boxes instead of folders.
 
 - It is slower, because every file is uploaded first. Use a higher *Image bin* (16 or 32) for many
