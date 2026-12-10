@@ -1,6 +1,13 @@
 @echo off
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
+    where python >nul 2>nul
+    if errorlevel 1 (
+        echo Python was not found. Install it from https://www.python.org/downloads/
+        echo and tick "Add python.exe to PATH" in the installer, then run this file again.
+        pause
+        exit /b 1
+    )
     echo Creating Python environment, first run only...
     python -m venv .venv
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
