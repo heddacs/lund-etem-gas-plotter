@@ -677,13 +677,21 @@ class Experiment:
             active[mfc] = bool((values.gt(0) & mask).any())
         return active
 
+    @cached_property
+    def _gas_keys(self):
+        return set(self.gas["Key"].astype(str))
+
+    @cached_property
+    def _numeric_gas_keys(self):
+        return numeric_gas_keys(self.gas)
+
     def gas_choices(self):
         """(all numeric gas channels, default channels)."""
         gas = self.gas
         if gas.empty:
             return [], []
-        present = set(gas["Key"].astype(str))
-        options = set(numeric_gas_keys(gas))
+        present = self._gas_keys
+        options = set(self._numeric_gas_keys)
         for mfc in (7, 8):
             if f"gas.MFC.MFC{mfc}.Value" in present:
                 options.add(f"gas.MFC.MFC{mfc}.Value")
@@ -830,7 +838,7 @@ class Experiment:
         found = []
         gas = self.gas
         if not gas.empty:
-            present = set(gas["Key"].astype(str))
+            present = self._gas_keys
             for key in self.gas_choices()[0]:
                 if key.endswith(".Value") and key.rsplit(".", 1)[0] + ".SetPoint" in present:
                     found.append(("gas", key))
