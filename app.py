@@ -27,7 +27,7 @@ PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7
 PROJECT_FORMAT = "etem-plotter-project"
 EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "ymin_left", "ymin_right",
             "robust", "nplots", "gas_sp", "sp_manual",             "sp_sel", "notes",
-                        "setup_chip", "setup_tape", "setup_holder", "setup_holder_custom", "setup_other"]
+                        "setup_chip", "setup_tape", "setup_holder", "setup_holder_custom", "setup_tnight", "setup_custom", "setup_bubblers"]
 PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|sp_manual|sp_sel|cmpexp|cmpelapsed)"
                        r"(\d+_\d+|c\d+)$|^(ncmp|cmp_sync)$")
 
@@ -58,8 +58,10 @@ def grower_config():
 
 
 def grower_for(i):
-    """Project-wide sources with this experiment's bubbler temperatures/pressures, and its tilt."""
+    """Project-wide sources with this experiment's bubblers (only those switched on), their temperatures/pressures, and its tilt."""
     config = copy.deepcopy(grower_config())
+    active = st.session_state.get(sk("setup_bubblers", i), [])
+    config["rows"] = [r for r in config["rows"] if r.get("type") != "bubbler" or r["name"] in active]
     for row in config["rows"]:
         if row.get("type") == "bubbler":
             for field, prefix in (("T_C", "gT"), ("P_Torr", "gP")):
@@ -67,6 +69,12 @@ def grower_for(i):
                 if value is not None:
                     row[field] = value
     return config, (st.session_state.get(sk("tilt_a", i), 0.0), st.session_state.get(sk("tilt_b", i), 0.0))
+
+
+def reset_grower():
+    st.session_state["grower"] = copy.deepcopy(core.GROWER_DEFAULT)
+    st.session_state["grower_unit"] = core.GROWER_DEFAULT["pressure_unit"]
+    st.session_state["grower_ver"] = st.session_state.get("grower_ver", 0) + 1
 
 
 def grower_editor():
@@ -83,6 +91,9 @@ def grower_editor():
                    "the real values per experiment next to its notes. Several MFCs of one source: '1+2'. "
                    "Bubblers without A and B are skipped.")
         unit = st.selectbox("Unit of the MC1 pressure log", list(core.PRESSURE_TO_PA), key="grower_unit")
+        st.button("Reset table to defaults", key="grower_reset", on_click=reset_grower,
+                  help="Replaces the table with the built-in sources (needed if an old project still has "
+                       "older source names).")
         edited = st.data_editor(
             st.session_state[base_key], key=f"grower_table{version}", num_rows="dynamic", hide_index=True,
             column_config={
@@ -729,6 +740,57 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
         components.html(plot_html(fig, marker_xs, channel or f"etem-none-{kid}"), height=445)
 
 
+def experiment_notes_text(i, state, exp):
+    """Plain-text lab notes: setup tags, bubblers, notes and the event log of one experiment."""
+    get = lambda name: st.session_state.get(sk(name, i))
+    holder = (get("setup_holder_custom") or "").strip() or get("setup_holder") or ""
+    lines = [f"Experiment {i + 1}: {state.get('name', '')}", f"Date: {exp.date}",
+             f"Window: {exp.start} - {exp.end}", "", "SETUP",
+             f"Chip: {get('setup_chip') or ''}", f"Holder: {holder}",
+             f"Heating tape, group III line (deg C): {'' if get('setup_tape') is None else get('setup_tape')}",
+             f"T overnight (deg C): {'' if get('setup_tnight') is None else get('setup_tnight')}"]
+    lines += [f"{f['name']}: {f['value']}" for f in get("setup_custom") or [] if f["name"].strip() or f["value"].strip()]
+    lines += [f"Tilt alpha/beta (deg): {get('tilt_a') or 0} / {get('tilt_b') or 0}", "", "BUBBLERS ON"]
+    for name in get("setup_bubblers") or []:
+        lines.append(f"{name}: {get(f'gT|{name}') if get(f'gT|{name}') is not None else ''} deg C")
+    lines += ["", "NOTES", get("notes") or "", "", "EVENT LOG"]
+    for e in sorted(exp.events, key=lambda e: pd.Timestamp(e["time"])):
+        lines.append(f"{pd.Timestamp(e['time']):%H:%M:%S}  {core.annotation_label(e)}  [{e['source']}]")
+    return "\n".join(lines) + "\n"
+
+
+def notes_file_button(i, state, exp):
+    text = experiment_notes_text(i, state, exp)
+    folder = st.session_state.get(sk("folder", i), "").strip().strip('"')
+    if local and folder and Path(folder).is_dir():
+        if st.button("Save experiment notes (.txt)", key=sk("notesave", i),
+                     help="Writes experiment_notes.txt in the data folder: setup, notes and event log."):
+            target = Path(folder) / "experiment_notes.txt"
+            target.write_text(text, encoding="utf-8")
+            st.success(f"Saved {target}")
+    else:
+        st.download_button("Download experiment notes (.txt)", text, file_name=f"experiment_{i + 1}_notes.txt",
+                           key=sk("notesdl", i))
+
+
+def custom_fields(i):
+    """User-defined name/value constants for one experiment, with a + button to add more."""
+    key = sk("setup_custom", i)
+    fields = st.session_state.setdefault(key, [])
+    for field in list(fields):
+        n1, n2, n3 = st.columns([3, 3, 1])
+        field["name"] = n1.text_input("Field", field["name"], key=f"cfn|{field['id']}|{i}",
+                                      label_visibility="collapsed", placeholder="Name")
+        field["value"] = n2.text_input("Value", field["value"], key=f"cfv|{field['id']}|{i}",
+                                       label_visibility="collapsed", placeholder="Value")
+        if n3.button("✕", key=f"cfx|{field['id']}|{i}", help="Remove this field"):
+            fields.remove(field)
+            st.rerun(scope="fragment")
+    if st.button("＋ Add field", key=sk("cfadd", i)):
+        fields.append({"id": max((f["id"] for f in fields), default=0) + 1, "name": "", "value": ""})
+        st.rerun(scope="fragment")
+
+
 @st.fragment
 def experiment_view(i):
     # A fragment reruns alone, so a change here redraws only this experiment.
@@ -814,8 +876,15 @@ def experiment_view(i):
             h1.selectbox("Holder", ["", "1", "2", "3", "4", "5", "6", "7", "8"], key=sk("setup_holder", i))
             h2.text_input("Custom holder", key=sk("setup_holder_custom", i),
                           placeholder="Overrides the number if filled in")
-            st.text_input("Other constants", key=sk("setup_other", i), placeholder="Anything else that stayed fixed")
-            st.caption("Bubblers and holder tilt (used for partial pressures)")
+            st.number_input("T overnight (deg C, optional)", value=None, step=5.0, format="%.0f",
+                            key=sk("setup_tnight", i), placeholder="Empty = not set")
+            custom_fields(i)
+            st.caption("Bubblers in use and holder tilt (used for partial pressures)")
+            bubblers = [r["name"] for r in grower_config()["rows"] if r.get("type") == "bubbler"]
+            st.session_state[sk("setup_bubblers", i)] = [b for b in st.session_state.get(sk("setup_bubblers", i), [])
+                                                         if b in bubblers]
+            st.multiselect("Bubblers on in this experiment", bubblers, key=sk("setup_bubblers", i),
+                           help="Only bubblers that are on get molar flow and partial pressure series.")
             for row in exp.grower["rows"]:
                 if row.get("type") == "bubbler":
                     b1, b2 = st.columns(2)
@@ -828,6 +897,7 @@ def experiment_view(i):
             t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
             t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
         st.text_area("Notes", key=sk("notes", i), height=150, placeholder="Notes about this experiment ...")
+        notes_file_button(i, state, exp)
 
 def compare_panel(c, forced=None):
     """A comparison plot that can draw from any loaded experiment (no image slider)."""
