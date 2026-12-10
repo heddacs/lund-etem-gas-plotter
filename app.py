@@ -232,10 +232,10 @@ def annotation_forms(i, state):
             names = [n for line in core.GAS_LINES.values() for n in line["precursors"].values()]
             precursor = c3.selectbox("Precursor", names)
             d1, d2, d3, d4 = st.columns(4)
-            flow = d1.number_input("Precursor flow", 0.0, value=0.0)
-            pressure = d2.number_input("Pressure", 0.0, value=0.0)
-            holder = d3.number_input("Holder flow", 0.0, value=0.0)
-            h2 = d4.number_input("H2 flow", 0.0, value=0.0)
+            flow = d1.number_input("Precursor flow", 0.0, value=0.0, step=1.0, format="%.1f")
+            pressure = d2.number_input("Pressure", 0.0, value=0.0, step=1.0, format="%.1f")
+            holder = d3.number_input("Holder flow", 0.0, value=0.0, step=1.0, format="%.1f")
+            h2 = d4.number_input("H2 flow", 0.0, value=0.0, step=1.0, format="%.1f")
             if st.form_submit_button("Add gas change"):
                 line = core.GAS_LINES[line_id]
                 key = next((k for k, v in line["precursors"].items() if v == precursor), None)
@@ -254,7 +254,7 @@ def annotation_forms(i, state):
         with st.form(sk("tempform", i), clear_on_submit=True):
             c1, c2 = st.columns(2)
             at = c1.text_input("Time (HH:MM)")
-            value = c2.number_input("T set (deg C)", value=0.0)
+            value = c2.number_input("T set (deg C)", value=0.0, step=100.0, format="%.1f")
             if st.form_submit_button("Add temperature setpoint"):
                 stamp = exp.clock(at)
                 if pd.isna(stamp):
