@@ -514,6 +514,18 @@ def style_widget(column, kind, name, field, current, kid, **kwargs):
                          **common)
 
 
+def limit_field(column, label, key, disabled=False):
+    """Plain text field for an axis limit; empty means automatic (returned as 0)."""
+    stored = st.session_state.get(key)
+    if stored is not None and not isinstance(stored, str):
+        st.session_state[key] = "" if not stored else f"{stored:g}"
+    text = column.text_input(label, key=key, placeholder="auto", disabled=disabled)
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
 def parse_choice(text):
     kind, name = text.split("::", 1)
     return kind, name
@@ -555,17 +567,15 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
                     style_widget(c2, "width", name, "width", style["width"], kid)
                     style_widget(c3, "dash", name, "dash", style["dash"], kid)
             with yaxis:
-                st.caption("Min/max of 0 for max means automatic. Left axis: "
-                           f"{groups[0]}" + (f". Right axis: {groups[1]}." if len(groups) > 1 else "."))
                 a, b, c, d = st.columns(4)
-                lmin = a.number_input("Left y min", value=0.0, key=sk("ymin_left", kid))
-                lmax = b.number_input("Left y max", 0.0, key=sk("ymax_left", kid), help="0 = automatic")
-                rmin = c.number_input("Right y min", value=0.0, key=sk("ymin_right", kid), disabled=len(groups) < 2)
-                rmax = d.number_input("Right y max", 0.0, key=sk("ymax_right", kid), help="0 = automatic",
-                                      disabled=len(groups) < 2)
+                lmin = limit_field(a, f"{groups[0]} min", sk("ymin_left", kid))
+                lmax = limit_field(b, f"{groups[0]} max", sk("ymax_left", kid))
+                right = groups[1] if len(groups) > 1 else "Right axis"
+                rmin = limit_field(c, f"{right} min", sk("ymin_right", kid), len(groups) < 2)
+                rmax = limit_field(d, f"{right} max", sk("ymax_right", kid), len(groups) < 2)
                 robust = st.checkbox("Auto range ignores extreme values", False, key=sk("robust", kid),
-                                     help="When max is 0, fit the axis to the 99.5th percentile so a few spikes "
-                                          "do not squash the rest.")
+                                     help="When no max is given, fit the axis to the 99.5th percentile so a few "
+                                          "spikes do not squash the rest.")
                 limits = {"left": (lmin, lmax, robust), "right": (rmin, rmax, robust)}
             with setpoint_tab:
                 show = st.checkbox("Show setpoints (dashed lines)", True, key=sk("gas_sp", kid))
