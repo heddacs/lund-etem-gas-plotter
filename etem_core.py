@@ -549,7 +549,7 @@ GROWER_DEFAULT = {
         {"name": "V holder", "line": "V", "mfcs": "7", "type": "holder"},
         {"name": "TMGa", "line": "III", "mfcs": "11", "type": "bubbler", "A": 1825, "B": 8.495, "T_C": -15,
          "gas_factor": 0.5, "in_ratio": True},
-        {"name": "Cp2Fe", "line": "III", "mfcs": "10", "type": "bubbler", "T_C": 25,
+        {"name": "Cp2Fe", "line": "III", "mfcs": "10", "type": "bubbler", "A": 3680, "B": 10.27, "T_C": 25,
          "gas_factor": 0.5, "in_ratio": True},
         # Preliminary: slope from two Cp2Mn points (0.008 Torr at 25 C, 0.033 Torr at 40 C), anchored at the
         # estimated 0.038 Torr at 20 C for (MeCp)2Mn. Replace with the supplier's curve.
