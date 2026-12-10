@@ -1,0 +1,7 @@
+[server]
+address = "127.0.0.1"
+maxUploadSize = 1000
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false

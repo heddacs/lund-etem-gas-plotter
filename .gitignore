@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.streamlit/secrets.toml
+# Never commit experiment data
+*.tif
+*.tiff
+*.dm4
+*.xlsx
+*.csv
+*.etem-project.json
+etem_manual_annotations.json
