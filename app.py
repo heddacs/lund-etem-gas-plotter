@@ -353,15 +353,16 @@ def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, sh
                                xanchor="left", yanchor="top", font=dict(size=10, color=color))
     # The slider marker is added in the browser (see plot_html), so no Python round trip is needed.
     marker_xs = [float(tx(t)) if compare_x else str(t) for t in (marker_times or [])]
-    layout = dict(height=430, margin=dict(l=70, r=70, t=10, b=10), hovermode="x unified",
+    layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
                   legend=dict(orientation="v", x=0.0, y=-0.2 if compare_x else -0.12, yanchor="top"),
                   xaxis=dict(title="Elapsed time (h)" if compare_x else None),
-                  yaxis=dict(title=groups[0], rangemode="tozero"))
+                  yaxis=dict(title=dict(text=groups[0], standoff=8), rangemode="tozero", automargin=True))
     left = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[0]], *limits["left"])
     if left:
         layout["yaxis"]["range"] = left
     if len(groups) == 2:
-        layout["yaxis2"] = dict(title=groups[1], overlaying="y", side="right", showgrid=False, rangemode="tozero")
+        layout["yaxis2"] = dict(title=dict(text=groups[1], standoff=8), overlaying="y", side="right",
+                                showgrid=False, rangemode="tozero", automargin=True)
         right = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[1]], *limits["right"])
         if right:
             layout["yaxis2"]["range"] = right
