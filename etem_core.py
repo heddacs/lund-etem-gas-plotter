@@ -993,7 +993,7 @@ class Experiment:
                 "values": data["Value"].reset_index(drop=True), "step": False}
 
     def overnight_temperature(self, hour=5, max_gap_hours=1.0):
-        """(temperature, time) read from the temperature (Data+) files at `hour`:00 on the morning after the
+        """(temperature, time) read from the temperature (Data+) files at `hour`:00         on the morning of the
         experiment date, or None when no reading lies within `max_gap_hours` of that time."""
         source = self.source_of("workbook")
         day = self.effective_date
@@ -1007,7 +1007,7 @@ class Experiment:
                                  "T": pd.to_numeric(source["df"][column], errors="coerce")}).dropna()
         if readings.empty:
             return None
-        target = pd.Timestamp(day).normalize() + pd.Timedelta(days=1, hours=hour)
+        target = pd.Timestamp(day).normalize() + pd.Timedelta(hours=hour)
         gap = (readings["Time"] - target).abs()
         best = gap.idxmin()
         if gap.loc[best] > pd.Timedelta(hours=max_gap_hours):
