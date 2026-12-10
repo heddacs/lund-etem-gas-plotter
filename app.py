@@ -4,6 +4,7 @@ Local mode reads folders straight from disk (fast, nothing is copied). Upload mo
 files in the visitor's session memory only.
 """
 import json
+import re
 import subprocess
 import sys
 from datetime import date
@@ -19,7 +20,10 @@ MAX_POINTS = 4000
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
            "#393b79", "#637939", "#843c39"]
 PROJECT_FORMAT = "etem-plotter-project"
-EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "gas_sp", "temp_sp"]
+EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "ymin_left", "ymin_right",
+            "robust", "nplots", "gas_sp", "temp_sp"]
+PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|temp_sp|cmpexp|cmpelapsed)"
+                       r"(\d+_\d+|c\d+)$|^color(\d+_\d+|c\d+)\||^ncmp$")
 
 st.set_page_config(page_title="ETEM plotter", layout="wide")
 st.markdown("<style>.block-container{padding-top:1.5rem;max-width:100%}</style>", unsafe_allow_html=True)
@@ -288,7 +292,20 @@ def annotation_forms(i, state):
 
 
 # ---------------------------------------------------------------- figure
-def build_figure(exp, entries, colors, marks, left_max, right_max, marker_time, show_gas, show_temp, compare_x):
+def resolve_range(values, low, high, robust):
+    """Fixed axis range from the user's limits; None leaves the axis to autoscale."""
+    if high <= 0 and not robust and low == 0:
+        return None
+    if high <= 0:
+        data = pd.concat([pd.to_numeric(v, errors="coerce") for v in values]).dropna()
+        if data.empty:
+            return None
+        top = float(data.quantile(0.995)) * 1.1 if robust else float(data.max())
+        high = top if top > low else low + 1.0
+    return [low, high]
+
+
+def build_figure(exp, entries, colors, marks, limits, marker_time, show_gas, show_temp, compare_x, revision):
     groups = []
     for entry in entries:
         if entry["unit_group"] not in groups:
@@ -333,16 +350,19 @@ def build_figure(exp, entries, colors, marks, left_max, right_max, marker_time, 
     if marker_time is not None:
         x = tx(marker_time)
         fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line=dict(color="#8a2be2", width=2))
-    layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
+    # uirevision keeps the current zoom while only the image slider moves.
+    layout = dict(height=430, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified", uirevision=revision,
                   legend=dict(orientation="v", x=0.0, y=-0.2 if compare_x else -0.12, yanchor="top"),
                   xaxis=dict(title="Elapsed time (h)" if compare_x else None),
                   yaxis=dict(title=groups[0], rangemode="tozero"))
-    if left_max > 0:
-        layout["yaxis"]["range"] = [0, left_max]
+    left = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[0]], *limits["left"])
+    if left:
+        layout["yaxis"]["range"] = left
     if len(groups) == 2:
         layout["yaxis2"] = dict(title=groups[1], overlaying="y", side="right", showgrid=False, rangemode="tozero")
-        if right_max > 0:
-            layout["yaxis2"]["range"] = [0, right_max]
+        right = resolve_range([e["values"] for e in entries if e["unit_group"] == groups[1]], *limits["right"])
+        if right:
+            layout["yaxis2"]["range"] = right
     fig.update_layout(**layout)
     return fig
 
@@ -350,6 +370,52 @@ def build_figure(exp, entries, colors, marks, left_max, right_max, marker_time, 
 def parse_choice(text):
     kind, name = text.split("::", 1)
     return kind, name
+
+
+def plot_panel(exp, kid, chosen, marker, elapsed):
+    """One plot with its own series, colours and y-axis limits. `kid` namespaces its widget keys."""
+    options = [f"{k}::{n}" for k, n in exp.series_options()]
+    st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
+    plot_box = st.container()
+    selected = st.multiselect("Series", options, key=sk("series", kid), format_func=lambda t: parse_choice(t)[1])
+    entries = [s for s in (exp.series(parse_choice(t)) for t in selected) if s is not None]
+    colors = {}
+    limits = {"left": (0.0, 0.0), "right": (0.0, 0.0)}
+    show_gas = show_temp = True
+    robust = False
+    if entries:
+        with st.expander("Channel colours, y-axis limits and overlays"):
+            columns = st.columns(4)
+            for n, entry in enumerate(entries):
+                default = core.OVERLAY_COLORS["Temperature"] if entry["unit_group"] == "Temperature" \
+                    else PALETTE[n % len(PALETTE)]
+                colors[entry["label"]] = columns[n % 4].color_picker(entry["label"], default,
+                                                                     key=f"color{kid}|{entry['label']}")
+            a, b, c, d = st.columns(4)
+            lmin = a.number_input("Left y min", value=0.0, key=sk("ymin_left", kid))
+            lmax = b.number_input("Left y max (0 = auto)", 0.0, key=sk("ymax_left", kid))
+            rmin = c.number_input("Right y min", value=0.0, key=sk("ymin_right", kid))
+            rmax = d.number_input("Right y max (0 = auto)", 0.0, key=sk("ymax_right", kid))
+            e, f, g = st.columns(3)
+            robust = e.checkbox("Auto range ignores extreme values", False, key=sk("robust", kid),
+                                help="When max is 0, fit the axis to the 99.5th percentile so a few spikes "
+                                     "do not squash the rest.")
+            show_gas = f.checkbox("Gas setpoint lines", True, key=sk("gas_sp", kid))
+            show_temp = g.checkbox("Temperature setpoint lines", True, key=sk("temp_sp", kid))
+            limits = {"left": (lmin, lmax, robust), "right": (rmin, rmax, robust)}
+    limits = {k: v if len(v) == 3 else (*v, robust) for k, v in limits.items()}
+    with plot_box:
+        if not entries:
+            st.info("Choose one or more series to plot (check the time window too).")
+            return
+        try:
+            revision = repr((selected, limits, elapsed, exp.start, exp.end, str(exp.date)))
+            fig = build_figure(exp, entries, colors, exp.annotation_marks(chosen), limits, marker, show_gas,
+                               show_temp, elapsed, revision)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        st.plotly_chart(fig, use_container_width=True, key=sk("plot", kid))
 
 
 @st.fragment
@@ -376,7 +442,7 @@ def experiment_view(i):
     plot_col, image_col = st.columns([2, 1])
     images = state["images"]
     with plot_col:
-        plot_box = st.container()
+        panels_box = st.container()
         w1, w2, w3, w4 = st.columns([1.2, 1, 1, 1])
         if st.session_state.get(sk("date", i)) is not None:
             exp.date = w1.date_input("Date", key=sk("date", i), on_change=reset_window, args=(i,))
@@ -385,32 +451,11 @@ def experiment_view(i):
         exp.start = w2.text_input("Start (HH:MM)", key=sk("start", i))
         exp.end = w3.text_input("End (HH:MM)", key=sk("end", i))
         w4.button("Reset window", key=sk("resetbtn", i), on_click=reset_window, args=(i,))
-        options = [f"{k}::{n}" for k, n in exp.series_options()]
-        selected = st.multiselect("Series", options, key=sk("series", i),
-                                  format_func=lambda t: parse_choice(t)[1])
         try:
             exp.bounds()
         except ValueError as exc:
             st.error(str(exc))
             return
-        entries = [s for s in (exp.series(parse_choice(t)) for t in selected) if s is not None]
-        colors = {}
-        if entries:
-            with st.expander("Channel colours, axis limits and overlays"):
-                columns = st.columns(4)
-                for n, entry in enumerate(entries):
-                    default = core.OVERLAY_COLORS["Temperature"] if entry["unit_group"] == "Temperature" \
-                        else PALETTE[n % len(PALETTE)]
-                    key = f"color{i}|{entry['label']}"
-                    colors[entry["label"]] = columns[n % 4].color_picker(entry["label"], default, key=key)
-                a, b, c, d = st.columns(4)
-                left_max = a.number_input("Left y max (0 = auto)", 0.0, key=sk("ymax_left", i))
-                right_max = b.number_input("Right y max (0 = auto)", 0.0, key=sk("ymax_right", i))
-                show_gas = c.checkbox("Gas setpoint lines", True, key=sk("gas_sp", i))
-                show_temp = d.checkbox("Temperature setpoint lines", True, key=sk("temp_sp", i))
-        else:
-            left_max = right_max = 0.0
-            show_gas = show_temp = True
         event_options = {e["key"]: f"{pd.Timestamp(e['time']):%H:%M} {core.annotation_label(e)} [{e['source']}]"
                          for e in sorted(exp.events, key=lambda e: pd.Timestamp(e["time"]))}
         st.session_state[sk("events", i)] = [k for k in st.session_state.get(sk("events", i), [])
@@ -419,6 +464,7 @@ def experiment_view(i):
                                 key=sk("events", i))
         with st.expander("Add / remove manual entries"):
             annotation_forms(i, state)
+        st.number_input("Plots in this experiment", 1, 4, 1, key=sk("nplots", i))
 
     position = 0
     with image_col:
@@ -432,17 +478,34 @@ def experiment_view(i):
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
     marker = images[position]["time"] if images else None
-    with plot_box:
-        if not entries:
-            st.info("Choose one or more series to plot (check the time window too).")
-            return
-        try:
-            fig = build_figure(exp, entries, colors, exp.annotation_marks(set(chosen)), left_max, right_max, marker,
-                               show_gas, show_temp, compare)
-        except ValueError as exc:
-            st.error(str(exc))
-            return
-        st.plotly_chart(fig, use_container_width=True, key=sk("plot", i))
+    with panels_box:
+        for p in range(int(st.session_state.get(sk("nplots", i), 1))):
+            if p:
+                st.divider()
+            plot_panel(exp, i if p == 0 else f"{i}_{p}", set(chosen), marker, compare)
+
+
+@st.fragment
+def compare_panel(c):
+    """A comparison plot that can draw from any loaded experiment (no image slider)."""
+    loaded = {i: st.session_state[sk("state", i)] for i in range(int(count))
+              if sk("state", i) in st.session_state and "experiment" in st.session_state[sk("state", i)]
+              and st.session_state[sk("state", i)]["sources"]}
+    if not loaded:
+        st.info("Load an experiment first.")
+        return
+    head1, head2 = st.columns([2, 1])
+    pick = head1.selectbox("Experiment", list(loaded), key=sk("cmpexp", f"c{c}"),
+                           format_func=lambda i: f"{i + 1}: {loaded[i]['name']}")
+    elapsed = head2.checkbox("Elapsed hours", True, key=sk("cmpelapsed", f"c{c}"))
+    exp = loaded[pick]["experiment"]
+    chosen = set(st.session_state.get(sk("events", pick), []))
+    try:
+        exp.bounds()
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    plot_panel(exp, f"c{c}", chosen, None, elapsed)
 
 
 # ---------------------------------------------------------------- projects
@@ -463,7 +526,8 @@ def collect_project():
         entry["name"] = name
         experiments.append(entry)
     return {"format": PROJECT_FORMAT, "version": 1, "mode": mode, "count": int(count), "factor": factor,
-            "compare": compare, "align": align, "experiments": experiments}
+            "compare": compare, "align": align, "experiments": experiments,
+            "panels": {k: v for k, v in st.session_state.items() if PANEL_KEY.match(k)}}
 
 
 def apply_project(project):
@@ -472,6 +536,9 @@ def apply_project(project):
     values = {"mode": project.get("mode", mode), "count": project.get("count", 1),
               "factor": project.get("factor", 16), "compare": project.get("compare", False),
               "align": project.get("align", True)}
+    for key, value in (project.get("panels") or {}).items():
+        if PANEL_KEY.match(key):
+            values[key] = value
     for i, entry in enumerate(project.get("experiments", [])):
         for name in EXP_KEYS:
             if entry.get(name) is not None:
@@ -531,3 +598,13 @@ for i in range(int(count)):
         st.caption(f"{len(state['skipped'])} images skipped: no acquisition timestamp.")
     if state["sources"] or state["images"]:
         experiment_view(i)
+
+st.divider()
+st.header("Compare experiments")
+n_cmp = st.number_input("Number of comparison plots", 0, 12, 0, key="ncmp",
+                        help="Each plot can use any loaded experiment's series. Window and events follow that "
+                             "experiment's settings above.")
+for row in range(0, int(n_cmp), 2):
+    for col, c in zip(st.columns(2), range(row, min(row + 2, int(n_cmp)))):
+        with col:
+            compare_panel(c)
