@@ -45,20 +45,19 @@ def sk(name, i):
 
 
 # ---------------------------------------------------------------- cached loaders (local mode)
-@st.cache_resource(max_entries=6, show_spinner=False)
-def read_local_data(files):
-    sources, errors = [], []
-    for path, _, _ in files:
-        try:
-            sources.extend(core.load_data_file(Path(path).name, Path(path).read_bytes()))
-        except Exception as exc:
-            errors.append(f"{Path(path).name}: {exc}")
-    return sources, errors
+@st.cache_resource(max_entries=40, show_spinner=False)
+def read_local_file(entry):
+    path = Path(entry[0])
+    try:
+        return core.load_data_file(path.name, path.read_bytes()), None
+    except Exception as exc:
+        return [], f"{path.name}: {exc}"
 
 
 @st.cache_resource(max_entries=6, show_spinner=False)
-def read_local_images(files, factor):
-    return core.process_tiffs([(Path(p).name, (lambda p=p: Path(p).read_bytes())) for p, _, _ in files], factor)
+def read_local_images(files, factor, _progress=None):
+    return core.process_tiffs([(Path(p).name, (lambda p=p: Path(p).read_bytes())) for p, _, _ in files], factor,
+                              progress=_progress)
 
 
 def stat_key(paths):
@@ -102,6 +101,16 @@ def load_experiment(i):
     """Return (state dict, errors). Reloads only when the inputs changed."""
     state = st.session_state.setdefault(sk("state", i), {})
     errors = []
+    bars = {}
+
+    def tick(kind, fraction, text):
+        if kind not in bars:
+            bars[kind] = st.progress(0.0, text=text)
+        bars[kind].progress(min(max(fraction, 0.0), 1.0), text=text)
+
+    def image_progress(done, total):
+        tick("images", done / total, f"Binning images ({done}/{total})")
+
     if local:
         folder = st.session_state.get(sk("folder", i), "").strip().strip('"')
         data_paths = core.list_files(folder, st.session_state.get(sk("pattern", i), "*"), core.DATA_SUFFIXES)
@@ -111,11 +120,16 @@ def load_experiment(i):
         image_key = (stat_key(image_paths), factor)
         name = Path(folder).name if folder else f"Experiment {i + 1}"
         if state.get("data_key") != data_key:
-            state["sources"], state["errors"] = read_local_data(data_key)
+            state["sources"], state["errors"] = [], []
+            for n, entry in enumerate(data_key):
+                tick("data", 0.6 * n / len(data_key), f"Reading {Path(entry[0]).name} ({n + 1}/{len(data_key)})")
+                sources, error = read_local_file(entry)
+                state["sources"].extend(sources)
+                if error:
+                    state["errors"].append(error)
         if state.get("image_key") != image_key:
-            with st.spinner(f"Binning {len(image_paths)} images..."):
-                state["images"], state["skipped"], state["image_errors"] = (
-                    read_local_images(image_key[0], factor) if image_paths else ([], [], []))
+            state["images"], state["skipped"], state["image_errors"] = (
+                read_local_images(image_key[0], factor, _progress=image_progress) if image_paths else ([], [], []))
         state["sidecar"] = Path(folder) / core.MANUAL_FILE if folder else None
     else:
         data_files = st.session_state.get(sk("data_upload", i)) or []
@@ -125,16 +139,16 @@ def load_experiment(i):
         name = f"Experiment {i + 1}"
         if state.get("data_key") != data_key:
             state["sources"], state["errors"] = [], []
-            for file in data_files:
+            for n, file in enumerate(data_files):
+                tick("data", 0.6 * n / len(data_files), f"Reading {file.name} ({n + 1}/{len(data_files)})")
                 try:
                     state["sources"].extend(core.load_data_file(file.name, file.getvalue()))
                 except Exception as exc:
                     state["errors"].append(f"{file.name}: {exc}")
         if state.get("image_key") != image_key:
-            with st.spinner(f"Binning {len(image_files)} images..."):
-                state["images"], state["skipped"], state["image_errors"] = (
-                    core.process_tiffs([(f.name, f.getvalue()) for f in image_files], factor)
-                    if image_files else ([], [], []))
+            state["images"], state["skipped"], state["image_errors"] = (
+                core.process_tiffs([(f.name, f.getvalue()) for f in image_files], factor, progress=image_progress)
+                if image_files else ([], [], []))
         state["sidecar"] = None
     state["name"] = name
     data_changed = state.get("data_key") != data_key
@@ -144,6 +158,13 @@ def load_experiment(i):
     if data_changed or state.get("align") != align:
         state["experiment"] = core.Experiment(name, state["sources"], align=align)
         state["align"] = align
+        if state["sources"]:
+            tick("data", 0.65, "Preparing channels...")
+            state["experiment"].series_options()
+            tick("data", 0.85, "Finding gas setpoint changes...")
+            state["experiment"].events
+    for bar in bars.values():
+        bar.empty()
     if data_changed:
         reset_defaults(i, state, load_sidecar=True)
         state["data_key"] = data_key

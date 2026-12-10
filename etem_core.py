@@ -175,10 +175,11 @@ def process_tiff(name, payload, factor):
         return {"name": name, "time": timestamp, "pixels": np.asarray(binned)}
 
 
-def process_tiffs(files, factor, workers=4):
+def process_tiffs(files, factor, workers=4, progress=None):
     """files: [(name, bytes or callable returning bytes)].
 
     Returns (records sorted by time, names skipped for lack of a timestamp, errors).
+    `progress(done, total)` is called after each image if given.
     """
     records, skipped, errors = [], [], []
 
@@ -190,7 +191,9 @@ def process_tiffs(files, factor, workers=4):
             return item[0], None, str(exc)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for name, record, error in pool.map(work, files):
+        for done, (name, record, error) in enumerate(pool.map(work, files), 1):
+            if progress:
+                progress(done, len(files))
             if error:
                 errors.append(f"{name}: {error}")
             elif record is None:
@@ -216,9 +219,8 @@ def numeric_columns(frame):
 
 
 def numeric_gas_keys(frame):
-    values = frame[["Key", "Value_numeric"]].dropna(subset=["Value_numeric"]).copy()
-    values["Key"] = values["Key"].astype(str)
-    return sorted(k for k, g in values.groupby("Key")["Value_numeric"] if g.ne(0).any())
+    values = frame["Value_numeric"]
+    return sorted(frame.loc[values.notna() & values.ne(0), "Key"].astype(str).unique())
 
 
 def _norm(value):
@@ -542,7 +544,15 @@ class Experiment:
         self.user_events = user_events or []
 
     def source_of(self, kind):
-        return next((s for s in self.sources if s["kind"] == kind), None)
+        """First source of a kind; several workbook or pressure files are stitched into one source."""
+        matches = [s for s in self.sources if s["kind"] == kind]
+        if len(matches) < 2 or kind not in {"workbook", "pressure"}:
+            return matches[0] if matches else None
+        cache = self.__dict__.setdefault("_merged", {})
+        if kind not in cache:
+            cache[kind] = {"name": ", ".join(s["name"] for s in matches), "kind": kind,
+                           "df": pd.concat([s["df"] for s in matches], ignore_index=True, sort=False)}
+        return cache[kind]
 
     @cached_property
     def gas(self):
@@ -550,6 +560,7 @@ class Experiment:
         if not frames:
             return pd.DataFrame(columns=["Time", "Key", "Value_numeric"])
         frame = pd.concat(frames, ignore_index=True, sort=False)
+        frame["Key"] = frame["Key"].astype(str)
         frame["Time"] = pd.to_datetime(frame["Time"], errors="coerce")
         return frame.dropna(subset=["Time"]).sort_values("Time").drop_duplicates(["Time", "Key"], keep="last")
 
@@ -833,12 +844,18 @@ class Experiment:
                 "unit_group": "Temperature", "times": pd.Series([p[0] for p in points]),
                 "values": pd.Series([p[1] for p in points]), "step": True}
 
+    def _event_setpoints(self, key):
+        """(time, value) of a setpoint key as recorded in gas events, including manual entries."""
+        return [(change["time"], change.get("value")) for event in self.events if event.get("kind") == "grouped_gas"
+                for change in event.get("component_changes") or [] if change.get("key") == key]
+
     def setpoint_candidates(self):
         """[(kind, name)] of plottable channels that have a setpoint to draw as a dashed line."""
         found = []
         gas = self.gas
         if not gas.empty:
-            present = self._gas_keys
+            present = self._gas_keys | {c.get("key") for e in self.user_events if e.get("kind") == "grouped_gas"
+                                        for c in e.get("component_changes") or []}
             for key in self.gas_choices()[0]:
                 if key.endswith(".Value") and key.rsplit(".", 1)[0] + ".SetPoint" in present:
                     found.append(("gas", key))
@@ -863,7 +880,7 @@ class Experiment:
                                  "Value": np.asarray(pd.to_numeric(subset["Value_numeric"], errors="coerce"))})
             data = data.dropna().sort_values("Time").drop_duplicates("Time", keep="last")
             data = data.loc[data["Value"].ne(data["Value"].shift())]
-            pairs = list(zip(data["Time"], data["Value"]))
+            pairs = list(zip(data["Time"], data["Value"])) + self._event_setpoints(key)
         elif kind == "workbook":
             set_col = temperature_columns(self.source_of("workbook"))[1]
             measured = measured_temperature_column(self.source_of("workbook"))
