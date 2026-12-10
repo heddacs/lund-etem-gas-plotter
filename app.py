@@ -25,9 +25,9 @@ PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7
            "#393b79", "#637939", "#843c39"]
 PROJECT_FORMAT = "etem-plotter-project"
 EXP_KEYS = ["folder", "pattern", "imgfolder", "start", "end", "ymax_left", "ymax_right", "ymin_left", "ymin_right",
-            "robust", "nplots", "gas_sp", "temp_sp"]
-PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|temp_sp|cmpexp|cmpelapsed)"
-                       r"(\d+_\d+|c\d+)$|^color(\d+_\d+|c\d+)\||^(ncmp|cmp_sync)$")
+            "robust", "nplots", "gas_sp", "sp_manual", "sp_sel", "notes"]
+PANEL_KEY = re.compile(r"^(series|ymin_left|ymax_left|ymin_right|ymax_right|robust|gas_sp|sp_manual|sp_sel|cmpexp|cmpelapsed)"
+                       r"(\d+_\d+|c\d+)$|^(ncmp|cmp_sync)$")
 
 st.set_page_config(page_title="ETEM plotter", layout="wide")
 st.markdown("<style>.block-container{padding-top:1.5rem;max-width:100%}</style>", unsafe_allow_html=True)
@@ -309,7 +309,7 @@ def resolve_range(values, low, high, robust):
     return [low, high]
 
 
-def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, show_temp, compare_x, forced=None):
+def build_figure(exp, entries, styles, marks, limits, marker_times, setpoints, compare_x, forced=None):
     groups = []
     for entry in entries:
         if entry["unit_group"] not in groups:
@@ -330,17 +330,24 @@ def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, sh
         if not entry["step"]:
             step = max(1, len(times) // MAX_POINTS)
             times, values = times.iloc[::step], values.iloc[::step]
-        color = colors[entry["label"]]
+        style = styles[short(entry["label"])]
         fig.add_scatter(x=tx(times), y=values, name=short(entry["label"]), mode="lines", yaxis=axis,
                         hovertemplate="%{fullData.name} : %{y:.1f}<extra></extra>",
-                        line=dict(color=color, width=2, shape="hv" if entry["step"] else "linear"))
-        overlay = [] if entry["step"] else exp.setpoint_overlay(entry)
-        overlay = overlay if (entry["kind"] == "gas" and show_gas) or (entry["kind"] == "workbook" and show_temp) \
-            else []
+                        line=dict(color=style["color"], width=style["width"], dash=style["dash"],
+                                  shape="hv" if entry["step"] else "linear"))
+    for kind, name in setpoints:
+        group = core.unit_group(kind, name)
+        if group not in groups:
+            continue
+        overlay = exp.setpoint_points(kind, name, all_times.min(), all_times.max())
         if overlay:
+            style = styles[short(name)]
+            dash = "dot" if style["dash"] in ("dash", "dashdot") else "dash"
             fig.add_scatter(x=tx(pd.Series([p[0] for p in overlay])), y=[p[1] for p in overlay], mode="lines",
-                            yaxis=axis, showlegend=False, hoverinfo="skip",
-                            line=dict(color=color, width=1.5, dash="dash", shape="hv"))
+                            yaxis="y" if group == groups[0] else "y2", showlegend=False, hoverinfo="skip",
+                            line=dict(color=style["color"], width=max(1.0, style["width"] * 0.75), dash=dash,
+                                      shape="hv"))
+    notes = []
     for mark in marks:
         if mark["type"] == "span":
             fig.add_vrect(x0=tx(mark["start"]), x1=tx(mark["end"]), fillcolor=mark["color"], line_width=0,
@@ -350,8 +357,9 @@ def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, sh
             x = tx(mark["time"])
             fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper",
                           line=dict(color=color, width=1.2, dash="solid" if mark["is_note"] else "dash"))
-            fig.add_annotation(x=x, y=1, yref="paper", text=mark["label"], showarrow=False, textangle=-90,
-                               xanchor="left", yanchor="top", font=dict(size=10, color=color))
+            notes.append({"x": float(x) if compare_x else str(x), "label": mark["label"], "color": color})
+    # Labels are shown in the browser on hover (see plot_html), so many annotations do not clutter the plot.
+    fig.update_layout(meta={"notes": notes})
     # The slider marker is added in the browser (see plot_html), so no Python round trip is needed.
     marker_xs = [float(tx(t)) if compare_x else str(t) for t in (marker_times or [])]
     # Never show fractions of a second: hover and zoomed ticks use whole seconds, minutes or hours.
@@ -384,9 +392,34 @@ def build_figure(exp, entries, colors, marks, limits, marker_times, show_gas, sh
 def plot_html(fig, marker_xs, channel):
     """Self-contained plot; a red line follows the image slider via a browser-side channel."""
     body = fig.to_html(full_html=False, include_plotlyjs="cdn", div_id="gd", config={"displaylogo": False})
-    script = """<script>
+    script = """<div id="tip" style="position:fixed;display:none;pointer-events:none;z-index:10;background:#fff;
+border:1px solid #888;border-radius:4px;padding:4px 8px;font:12px sans-serif;white-space:pre-line;
+box-shadow:0 1px 4px rgba(0,0,0,.3)"></div>
+<script>
 (function () {
-  const xs = %s, key = %s, gd = document.getElementById('gd');
+  const xs = %s, key = %s, gd = document.getElementById('gd'), tip = document.getElementById('tip');
+  function hoverNotes() {
+    const notes = (gd.layout.meta || {}).notes || [];
+    if (!notes.length) return;
+    gd.addEventListener('mousemove', e => {
+      const xa = gd._fullLayout.xaxis, r = gd.getBoundingClientRect();
+      const px = e.clientX - r.left, py = e.clientY - r.top;
+      let hit = [];
+      if (py >= xa._offset - 0 && py <= gd._fullLayout.height && px >= xa._offset && px <= xa._offset + xa._length
+          && py >= gd._fullLayout._size.t && py <= gd._fullLayout._size.t + gd._fullLayout._size.h) {
+        hit = notes.filter(n => Math.abs(xa._offset + xa.d2p(n.x) - px) <= 6);
+      }
+      const drag = gd.querySelector('.nsewdrag');
+      if (drag) drag.style.cursor = hit.length ? 'pointer' : '';
+      if (!hit.length) { tip.style.display = 'none'; return; }
+      tip.textContent = hit.map(n => n.label).join('\\n');
+      tip.style.display = 'block';
+      tip.style.left = Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 4) + 'px';
+      tip.style.top = Math.min(e.clientY + 12, window.innerHeight - tip.offsetHeight - 4) + 'px';
+    });
+    gd.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  }
+  (function wait() { if (!gd.layout || !gd._fullLayout) { return setTimeout(wait, 50); } hoverNotes(); })();
   if (!xs.length) return;
   let line = null;
   function put(k) {
@@ -412,9 +445,9 @@ def plot_html(fig, marker_xs, channel):
     return body + script
 
 
-def image_html(jpegs, names, times, channel):
+def image_html(jpegs, names, times, channel, image_height):
     return """<div style="font-family:sans-serif;font-size:13px">
-<img id="im" style="width:100%%;display:block"><input id="sl" type="range" min="0" max="%d" value="0"
+<img id="im" style="width:100%%;max-height:%dpx;object-fit:contain;display:block"><input id="sl" type="range" min="0" max="%d" value="0"
  style="width:100%%"><div id="cap"></div></div>
 <script>
 const imgs = %s, names = %s, times = %s, key = %s;
@@ -429,7 +462,7 @@ sl.oninput = () => { const k = +sl.value; ch.postMessage(k); try { localStorage.
 let saved = 0;
 try { saved = Math.min(+localStorage.getItem(key) || 0, imgs.length - 1); } catch (e) {}
 sl.value = saved; show(saved);
-</script>""" % (len(jpegs) - 1, json.dumps(jpegs), json.dumps(names), json.dumps(times), json.dumps(channel))
+</script>""" % (image_height, len(jpegs) - 1, json.dumps(jpegs), json.dumps(names), json.dumps(times), json.dumps(channel))
 
 
 def encode_jpegs(state):
@@ -445,8 +478,40 @@ def encode_jpegs(state):
 
 
 def short(name):
-    """gas.MFC.MFC7.Value -> MFC7.Value"""
-    return re.sub(r"^gas\.(?:MFC|VPC|PT|VC)\.", "", name)
+    """gas.MFC.MFC7.Value -> MFC7"""
+    return re.sub(r"^gas\.(?:MFC|VPC|PT|VC)\.(.*?)(?:\.Value)?$", r"\1", name)
+
+
+DASHES = {"Solid": "solid", "Dashed": "dash", "Dotted": "dot", "Dash-dot": "dashdot"}
+
+
+def channel_style(label, group):
+    """Project-wide line style of a channel; created with a stable default colour on first use."""
+    styles = st.session_state.setdefault("styles", {})
+    name = short(label)
+    if name not in styles:
+        color = core.OVERLAY_COLORS["Temperature"] if group == "Temperature" else PALETTE[len(styles) % len(PALETTE)]
+        styles[name] = {"color": color, "width": 2.0, "dash": "solid"}
+    return styles[name]
+
+
+def set_style(key, name, field):
+    st.session_state["styles"][name][field] = st.session_state[key]
+    st.session_state["_style_changed"] = True
+
+
+def style_widget(column, kind, name, field, current, kid, **kwargs):
+    # The current value is part of the key, so panels that did not change pick up the shared value.
+    key = f"sty{kid}|{name}|{field}|{current}"
+    common = dict(key=key, on_change=set_style, args=(key, name, field), label_visibility="collapsed")
+    if kind == "color":
+        column.color_picker(name, current, **common)
+    elif kind == "width":
+        column.number_input(name, 0.5, 8.0, float(current), 0.5, format="%.1f", **common)
+    else:
+        codes = list(DASHES.values())
+        column.selectbox(name, codes, codes.index(current), format_func=lambda c: list(DASHES)[codes.index(c)],
+                         **common)
 
 
 def parse_choice(text):
@@ -455,7 +520,7 @@ def parse_choice(text):
 
 
 def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=None):
-    """One plot with its own series, colours and y-axis limits. `kid` namespaces its widget keys."""
+    """One plot with its own series, y-axis limits and setpoints. `kid` namespaces its widget keys."""
     options = [f"{k}::{n}" for k, n in exp.series_options()]
     st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
     plot_box = st.container()
@@ -468,38 +533,64 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
                      help="Use this plot's series in all comparison plots (series an experiment lacks are skipped)."):
             st.rerun()
     entries = [s for s in (exp.series(parse_choice(t)) for t in selected) if s is not None]
-    colors = {}
+    styles = {short(e["label"]): channel_style(e["label"], e["unit_group"]) for e in entries}
     limits = {"left": (0.0, 0.0), "right": (0.0, 0.0)}
-    show_gas = show_temp = True
+    setpoints = []
     robust = False
     if entries:
-        with st.expander("Channel colours, y-axis limits and overlays"):
-            columns = st.columns(4)
-            for n, entry in enumerate(entries):
-                default = core.OVERLAY_COLORS["Temperature"] if entry["unit_group"] == "Temperature" \
-                    else PALETTE[n % len(PALETTE)]
-                colors[entry["label"]] = columns[n % 4].color_picker(short(entry["label"]), default,
-                                                                     key=f"color{kid}|{entry['label']}")
-            a, b, c, d = st.columns(4)
-            lmin = a.number_input("Left y min", value=0.0, key=sk("ymin_left", kid))
-            lmax = b.number_input("Left y max", 0.0, key=sk("ymax_left", kid), help="0 = automatic")
-            rmin = c.number_input("Right y min", value=0.0, key=sk("ymin_right", kid))
-            rmax = d.number_input("Right y max", 0.0, key=sk("ymax_right", kid), help="0 = automatic")
-            e, f, g = st.columns(3)
-            robust = e.checkbox("Auto range ignores extreme values", False, key=sk("robust", kid),
-                                help="When max is 0, fit the axis to the 99.5th percentile so a few spikes "
-                                     "do not squash the rest.")
-            show_gas = f.checkbox("Gas setpoint lines", True, key=sk("gas_sp", kid))
-            show_temp = g.checkbox("Temperature setpoint lines", True, key=sk("temp_sp", kid))
-            limits = {"left": (lmin, lmax, robust), "right": (rmin, rmax, robust)}
+        groups = list(dict.fromkeys(e["unit_group"] for e in entries))
+        candidates = exp.setpoint_candidates()
+        automatic = [c for c in candidates if any(e["kind"] == c[0] and e["name"] == c[1] for e in entries)]
+        encode = lambda c: f"{c[0]}::{c[1]}"
+        with st.expander("Design, y-axis and setpoints"):
+            design, yaxis, setpoint_tab = st.tabs(["Design", "Y-axis", "Setpoints"])
+            with design:
+                st.caption("Style changes apply to that channel everywhere in the project.")
+                for entry in entries:
+                    name = short(entry["label"])
+                    style = styles[name]
+                    c0, c1, c2, c3 = st.columns([1, 1, 1, 1])
+                    c0.markdown(f"**{name}**")
+                    style_widget(c1, "color", name, "color", style["color"], kid)
+                    style_widget(c2, "width", name, "width", style["width"], kid)
+                    style_widget(c3, "dash", name, "dash", style["dash"], kid)
+            with yaxis:
+                st.caption("Min/max of 0 for max means automatic. Left axis: "
+                           f"{groups[0]}" + (f". Right axis: {groups[1]}." if len(groups) > 1 else "."))
+                a, b, c, d = st.columns(4)
+                lmin = a.number_input("Left y min", value=0.0, key=sk("ymin_left", kid))
+                lmax = b.number_input("Left y max", 0.0, key=sk("ymax_left", kid), help="0 = automatic")
+                rmin = c.number_input("Right y min", value=0.0, key=sk("ymin_right", kid), disabled=len(groups) < 2)
+                rmax = d.number_input("Right y max", 0.0, key=sk("ymax_right", kid), help="0 = automatic",
+                                      disabled=len(groups) < 2)
+                robust = st.checkbox("Auto range ignores extreme values", False, key=sk("robust", kid),
+                                     help="When max is 0, fit the axis to the 99.5th percentile so a few spikes "
+                                          "do not squash the rest.")
+                limits = {"left": (lmin, lmax, robust), "right": (rmin, rmax, robust)}
+            with setpoint_tab:
+                show = st.checkbox("Show setpoints (dashed lines)", True, key=sk("gas_sp", kid))
+                with st.expander("Advanced: choose which setpoints to show"):
+                    manual = st.checkbox("Choose manually (otherwise the setpoints of the plotted channels)",
+                                         False, key=sk("sp_manual", kid))
+                    all_codes = [encode(c) for c in candidates]
+                    current = [encode(c) for c in automatic] if not manual else \
+                        st.session_state.get(sk("sp_sel", kid), [encode(c) for c in automatic])
+                    st.session_state[sk("sp_sel", kid)] = [t for t in current if t in all_codes]
+                    picked = st.multiselect("Setpoints", all_codes, key=sk("sp_sel", kid),
+                                            format_func=lambda t: short(parse_choice(t)[1]), disabled=not manual)
+                if show:
+                    setpoints = [parse_choice(t) for t in picked] if manual else automatic
+                    styles.update({short(n): channel_style(n, core.unit_group(k, n)) for k, n in setpoints})
+        if st.session_state.pop("_style_changed", False):
+            st.rerun()
     limits = {k: v if len(v) == 3 else (*v, robust) for k, v in limits.items()}
     with plot_box:
         if not entries:
             st.info("Choose one or more series to plot (check the time window too).")
             return
         try:
-            fig, marker_xs = build_figure(exp, entries, colors, exp.annotation_marks(chosen), limits, marker_times,
-                                          show_gas, show_temp, elapsed, forced)
+            fig, marker_xs = build_figure(exp, entries, styles, exp.annotation_marks(chosen), limits, marker_times,
+                                          setpoints, elapsed, forced)
         except ValueError as exc:
             st.error(str(exc))
             return
@@ -575,9 +666,13 @@ def experiment_view(i):
         if images:
             names = [r["name"] for r in images]
             stamps = [f"{r['time']:%Y-%m-%d %H:%M:%S}" for r in images]
-            components.html(image_html(encode_jpegs(state), names, stamps, channel), height=620)
+            rows, cols = images[0]["pixels"].shape[:2]
+            image_height = min(560, int(420 * rows / cols))
+            components.html(image_html(encode_jpegs(state), names, stamps, channel, image_height),
+                            height=image_height + 75)
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
+        st.text_area("Notes", key=sk("notes", i), height=150, placeholder="Notes about this experiment ...")
 
 def compare_panel(c, forced=None):
     """A comparison plot that can draw from any loaded experiment (no image slider)."""
@@ -643,8 +738,6 @@ def collect_project():
         entry["date"] = day.isoformat() if day else None
         entry["series"] = st.session_state.get(sk("series", i), [])
         entry["events"] = st.session_state.get(sk("events", i), [])
-        entry["colors"] = {k.split("|", 1)[1]: v for k, v in st.session_state.items()
-                           if k.startswith(f"color{i}|")}
         name = state.get("name", f"Experiment {i + 1}")
         entry["user_events"] = [core.event_data(e) for e in st.session_state.get(sk("user", i), [])
                                 if isinstance(e, dict)]
@@ -652,6 +745,7 @@ def collect_project():
         experiments.append(entry)
     return {"format": PROJECT_FORMAT, "version": 1, "mode": mode, "count": int(count), "factor": factor,
             "compare": compare, "align": align, "experiments": experiments,
+            "styles": st.session_state.get("styles", {}),
             "panels": {k: v for k, v in st.session_state.items() if PANEL_KEY.match(k)}}
 
 
@@ -661,6 +755,8 @@ def apply_project(project):
     values = {"mode": project.get("mode", mode), "count": project.get("count", 1),
               "factor": project.get("factor", 16), "compare": project.get("compare", False),
               "align": project.get("align", True)}
+    values["styles"] = {n: {"color": "#1f77b4", "width": 2.0, "dash": "solid", **s}
+                        for n, s in (project.get("styles") or {}).items()}
     for key, value in (project.get("panels") or {}).items():
         if PANEL_KEY.match(key):
             values[key] = value
@@ -672,8 +768,6 @@ def apply_project(project):
             values[sk("date", i)] = date.fromisoformat(entry["date"])
         values[sk("series", i)] = entry.get("series", [])
         values[sk("events", i)] = entry.get("events", [])
-        for label, color in (entry.get("colors") or {}).items():
-            values[f"color{i}|{label}"] = color
         values[sk("user", i)] = core.parse_manual_events(
             {"version": 1, "experiments": {entry.get("name", ""): entry.get("user_events", [])}},
             entry.get("name", ""))

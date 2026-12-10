@@ -690,7 +690,7 @@ class Experiment:
         for mfc, active in self._active_mfcs.items():
             if active and f"gas.MFC.MFC{mfc}.Value" in present:
                 options.add(f"gas.MFC.MFC{mfc}.Value")
-        options = sorted(options)
+        options = sorted(k for k in options if not k.endswith(".SetPoint"))
         preferred = []
         for key in options:
             if not key.endswith(".Value"):
@@ -825,18 +825,37 @@ class Experiment:
                 "unit_group": "Temperature", "times": pd.Series([p[0] for p in points]),
                 "values": pd.Series([p[1] for p in points]), "step": True}
 
+    def setpoint_candidates(self):
+        """[(kind, name)] of plottable channels that have a setpoint to draw as a dashed line."""
+        found = []
+        gas = self.gas
+        if not gas.empty:
+            present = set(gas["Key"].astype(str))
+            for key in self.gas_choices()[0]:
+                if key.endswith(".Value") and key.rsplit(".", 1)[0] + ".SetPoint" in present:
+                    found.append(("gas", key))
+        workbook = self.source_of("workbook")
+        measured = measured_temperature_column(workbook)
+        if measured is not None and (temperature_columns(workbook)[1] is not None
+                                     or any(e.get("kind") == "temperature" for e in self.user_events)):
+            found.append(("workbook", measured))
+        return found
+
     def setpoint_overlay(self, entry):
         """Step points of the setpoint belonging to a plotted series, or []."""
-        kind, name = entry["kind"], entry["name"]
+        return self.setpoint_points(entry["kind"], entry["name"], entry["times"].min(), entry["times"].max())
+
+    def setpoint_points(self, kind, name, plot_start, plot_end):
         start, end = self.bounds()
         pairs = []
         if kind == "gas":
-            for event in self.events:
-                if event.get("kind") != "grouped_gas":
-                    continue
-                for change in event.get("component_changes") or []:
-                    if str(change.get("key", "")).rsplit(".", 1)[0] + ".Value" == name:
-                        pairs.append((change["time"], change.get("value")))
+            key = str(name).rsplit(".", 1)[0] + ".SetPoint"
+            subset = self.gas.loc[self.gas["Key"].astype(str) == key]
+            data = pd.DataFrame({"Time": np.asarray(subset["Time"]),
+                                 "Value": np.asarray(pd.to_numeric(subset["Value_numeric"], errors="coerce"))})
+            data = data.dropna().sort_values("Time").drop_duplicates("Time", keep="last")
+            data = data.loc[data["Value"].ne(data["Value"].shift())]
+            pairs = list(zip(data["Time"], data["Value"]))
         elif kind == "workbook":
             set_col = temperature_columns(self.source_of("workbook"))[1]
             measured = measured_temperature_column(self.source_of("workbook"))
@@ -846,7 +865,7 @@ class Experiment:
                           or (e.get("temperature_channel") == "__measured_temperature__" and measured == name))]
         else:
             return []
-        return step_points(pairs, start, end, entry["times"].min(), entry["times"].max())
+        return step_points(pairs, start, end, plot_start, plot_end)
 
     def annotation_marks(self, selected_keys):
         """Spans and vertical lines for the selected events inside the time window."""
