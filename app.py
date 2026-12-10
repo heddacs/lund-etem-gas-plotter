@@ -369,16 +369,31 @@ def build_figure(exp, entries, styles, marks, limits, marker_times, setpoints, c
                             line=dict(color=style["color"], width=sp_style["width"], dash=sp_style["dash"],
                                       shape="hv"))
     notes = []
+    xs_note = []
+    spans = []
     for mark in marks:
         if mark["type"] == "span":
-            fig.add_vrect(x0=tx(mark["start"]), x1=tx(mark["end"]), fillcolor=mark["color"], line_width=0,
-                          layer="below")
+            spans.append([mark["start"], mark["end"], mark["color"]])
         else:
             color = "#8B5A2B" if mark["is_note"] else "#666666"
             x = tx(mark["time"])
-            fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper",
-                          line=dict(color=color, width=1.2, dash="solid" if mark["is_note"] else "dash"))
+            xs_note.append(x)
             notes.append({"x": float(x) if compare_x else str(x), "label": mark["label"], "color": color})
+    # Merge overlapping spans so several channels do not stack into a dark block.
+    merged = []
+    for span in sorted(spans, key=lambda s: s[0]):
+        if merged and span[0] <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], span[1])
+        else:
+            merged.append(span)
+    for start, end, color in merged:
+        fig.add_vrect(x0=tx(start), x1=tx(end), fillcolor=color, line_width=0, layer="below")
+    if notes:
+        # Triangles sit on a hidden 0-1 axis along the top edge; their labels appear on hover (see plot_html).
+        fig.add_scatter(x=xs_note, y=[0.97] * len(xs_note), mode="markers", yaxis="y3", showlegend=False,
+                        hoverinfo="skip", marker=dict(symbol="triangle-down", size=10, color=[n["color"] for n in notes],
+                                                      line=dict(color="#ffffff", width=1)))
+        fig.update_layout(yaxis3=dict(overlaying="y", range=[0, 1], visible=False, fixedrange=True))
     # Labels are shown in the browser on hover (see plot_html), so many annotations do not clutter the plot.
     fig.update_layout(meta={"notes": notes})
     # The slider marker is added in the browser (see plot_html), so no Python round trip is needed.
@@ -426,9 +441,9 @@ box-shadow:0 1px 4px rgba(0,0,0,.3)"></div>
       const xa = gd._fullLayout.xaxis, r = gd.getBoundingClientRect();
       const px = e.clientX - r.left, py = e.clientY - r.top;
       let hit = [];
-      if (py >= xa._offset - 0 && py <= gd._fullLayout.height && px >= xa._offset && px <= xa._offset + xa._length
-          && py >= gd._fullLayout._size.t && py <= gd._fullLayout._size.t + gd._fullLayout._size.h) {
-        hit = notes.filter(n => Math.abs(xa._offset + xa.d2p(n.x) - px) <= 6);
+      if (px >= xa._offset && px <= xa._offset + xa._length
+          && py >= gd._fullLayout._size.t && py <= gd._fullLayout._size.t + 22) {
+        hit = notes.filter(n => Math.abs(xa._offset + xa.d2p(n.x) - px) <= 8);
       }
       const drag = gd.querySelector('.nsewdrag');
       if (drag) drag.style.cursor = hit.length ? 'pointer' : '';

@@ -909,7 +909,7 @@ class Experiment:
                 left = max(t1, start) if start is not None else t1
                 right = min(t2, end) if end is not None else t2
                 if left < right:
-                    marks.append({"type": "span", "start": left, "end": right, "color": "rgba(31,119,180,0.10)"})
+                    marks.append({"type": "span", "start": left, "end": right, "color": "rgba(150,150,150,0.18)"})
         for event in events:
             if event["key"] not in selected_keys:
                 continue
@@ -922,6 +922,6 @@ class Experiment:
                 left = max(stamp, start) if start is not None else stamp
                 right = min(last, end) if end is not None else last
                 if left < right:
-                    marks.append({"type": "span", "start": left, "end": right, "color": "rgba(233,162,59,0.18)"})
+                    marks.append({"type": "span", "start": left, "end": right, "color": "rgba(150,150,150,0.18)"})
             marks.append({"type": "line", "time": stamp, "is_note": is_note, "label": annotation_label(event)})
         return marks
