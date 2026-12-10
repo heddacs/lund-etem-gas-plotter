@@ -460,6 +460,13 @@ def plot_panel(exp, kid, chosen, marker_times, elapsed, channel=None, forced=Non
     st.session_state[sk("series", kid)] = [t for t in st.session_state.get(sk("series", kid), []) if t in options]
     plot_box = st.container()
     selected = st.multiselect("Series", options, key=sk("series", kid), format_func=lambda t: short(parse_choice(t)[1]))
+    if str(kid).startswith("c"):
+        def plot_for_all():
+            for other in range(int(st.session_state.get("ncmp", 0))):
+                st.session_state[sk("series", f"c{other}")] = list(selected)
+        if st.button("Plot for all", key=f"plotall{kid}", on_click=plot_for_all,
+                     help="Use this plot's series in all comparison plots (series an experiment lacks are skipped)."):
+            st.rerun()
     entries = [s for s in (exp.series(parse_choice(t)) for t in selected) if s is not None]
     colors = {}
     limits = {"left": (0.0, 0.0), "right": (0.0, 0.0)}
