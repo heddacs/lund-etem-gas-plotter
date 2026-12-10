@@ -4,6 +4,7 @@ Local mode reads folders straight from disk (fast, nothing is copied). Upload mo
 files in the visitor's session memory only.
 """
 import base64
+import copy
 import json
 import re
 import subprocess
@@ -38,11 +39,71 @@ if pending:
     st.session_state.update(pending)
 
 st.title("ETEM gas, temperature and image plotter")
+grower_box = st.container()  # filled further down, before the project block reads its values
 
 
 def sk(name, i):
     return f"{name}{i}"
 
+
+# ---------------------------------------------------------------- growers calculator settings
+GROWER_KEY = re.compile(r"^(?:gT|gP)\|.+\d$|^tilt_[ab]\d+$")
+
+
+def grower_config():
+    if "grower" not in st.session_state:
+        st.session_state["grower"] = copy.deepcopy(core.GROWER_DEFAULT)
+    return st.session_state["grower"]
+
+
+def grower_for(i):
+    """Project-wide sources with this experiment's bubbler temperatures/pressures, and its tilt."""
+    config = copy.deepcopy(grower_config())
+    for row in config["rows"]:
+        if row.get("type") == "bubbler":
+            for field, prefix in (("T_C", "gT"), ("P_Torr", "gP")):
+                value = st.session_state.get(sk(f"{prefix}|{row['name']}", i))
+                if value is not None:
+                    row[field] = value
+    return config, (st.session_state.get(sk("tilt_a", i), 0.0), st.session_state.get(sk("tilt_b", i), 0.0))
+
+
+def grower_editor():
+    st.markdown("**Partial pressures (growers calculator)**")
+    version = st.session_state.get("grower_ver", 0)
+    config = grower_config()
+    base_key = f"grower_base{version}"
+    if base_key not in st.session_state:
+        st.session_state[base_key] = pd.DataFrame(config["rows"], columns=core.GROWER_ROW_KEYS)
+    with st.expander("Sources, MFC mapping and vapour pressure constants"):
+        st.caption("Derived series appear in the Series list as '<source> molar flow', 'partial pressure (MC1)' "
+                   "and '(chip)', plus the V/III ratios. Flow per line = holder x (source MFC / all MFCs on the "
+                   "line) x Pv/P for bubblers (log10(Pv/Torr) = B - A/T). Bubbler T and P here are defaults; set "
+                   "the real values per experiment next to its notes. Several MFCs of one source: '1+2'. "
+                   "Bubblers without A and B are skipped.")
+        unit = st.selectbox("Unit of the MC1 pressure log", list(core.PRESSURE_TO_PA), key="grower_unit")
+        edited = st.data_editor(
+            st.session_state[base_key], key=f"grower_table{version}", num_rows="dynamic", hide_index=True,
+            column_config={
+                "name": st.column_config.TextColumn("Name"),
+                "line": st.column_config.SelectboxColumn("Line", options=["V", "III"], required=True),
+                "mfcs": st.column_config.TextColumn("MFC(s)"),
+                "type": st.column_config.SelectboxColumn(
+                    "Type", options=["hydride", "bubbler", "dilution", "holder"], required=True),
+                "A": st.column_config.NumberColumn("A", format="%g"),
+                "B": st.column_config.NumberColumn("B", format="%g"),
+                "T_C": st.column_config.NumberColumn("T (deg C)", format="%g"),
+                "P_Torr": st.column_config.NumberColumn("P bubbler (Torr)", format="%g"),
+                "gas_factor": st.column_config.NumberColumn("Gas factor", format="%g"),
+                "in_ratio": st.column_config.CheckboxColumn("In V/III")})
+    rows = []
+    for record in edited.to_dict("records"):
+        row = {k: v for k, v in record.items() if v is not None and not (isinstance(v, float) and v != v)}
+        if row.get("name") and row.get("line") and row.get("type"):
+            row["in_ratio"] = bool(row.get("in_ratio", False))
+            rows.append(row)
+    config["rows"] = rows
+    config["pressure_unit"] = unit
 
 # ---------------------------------------------------------------- cached loaders (local mode)
 @st.cache_resource(max_entries=40, show_spinner=False)
@@ -695,6 +756,7 @@ def experiment_view(i):
     exp.date = st.session_state.get(sk("date", i))
     exp.start = st.session_state.get(sk("start", i), "")
     exp.end = st.session_state.get(sk("end", i), "")
+    exp.grower, exp.tilt = grower_for(i)
     with plot_col:
         panels_box = st.container()
         try:
@@ -743,6 +805,17 @@ def experiment_view(i):
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
         st.text_area("Notes", key=sk("notes", i), height=150, placeholder="Notes about this experiment ...")
+        with st.expander("Bubblers and holder tilt (partial pressures)"):
+            for row in exp.grower["rows"]:
+                if row.get("type") == "bubbler":
+                    b1, b2 = st.columns(2)
+                    b1.number_input(f"{row['name']} bubbler T (deg C)", value=float(row.get("T_C") or 20.0),
+                                    step=1.0, format="%.1f", key=sk(f"gT|{row['name']}", i))
+                    b2.number_input(f"{row['name']} bubbler P (Torr)", value=float(row.get("P_Torr") or 750.0),
+                                    step=10.0, format="%.0f", key=sk(f"gP|{row['name']}", i))
+            t1, t2 = st.columns(2)
+            t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
+            t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
 
 def compare_panel(c, forced=None):
     """A comparison plot that can draw from any loaded experiment (no image slider)."""
@@ -817,6 +890,8 @@ def collect_project():
             "compare": compare, "align": align, "experiments": experiments,
             "styles": st.session_state.get("styles", {}),
             "setpoint_style": st.session_state.get("sp_style", {}),
+            "grower": grower_config(),
+            "grower_experiments": {k: v for k, v in st.session_state.items() if GROWER_KEY.match(k)},
             "panels": {k: v for k, v in st.session_state.items() if PANEL_KEY.match(k)}}
 
 
@@ -829,6 +904,13 @@ def apply_project(project):
     values["styles"] = {n: {"color": "#1f77b4", "width": 2.0, "dash": "solid", **s}
                         for n, s in (project.get("styles") or {}).items()}
     values["sp_style"] = {**SP_DEFAULT, **(project.get("setpoint_style") or {})}
+    if project.get("grower"):
+        values["grower"] = {**copy.deepcopy(core.GROWER_DEFAULT), **project["grower"]}
+        values["grower_unit"] = values["grower"].get("pressure_unit", "Pa")
+        values["grower_ver"] = st.session_state.get("grower_ver", 0) + 1
+    for key, value in (project.get("grower_experiments") or {}).items():
+        if GROWER_KEY.match(key):
+            values[key] = value
     for key, value in (project.get("panels") or {}).items():
         if PANEL_KEY.match(key):
             values[key] = value
@@ -847,6 +929,9 @@ def apply_project(project):
         st.session_state.pop(sk("state", i), None)
     return values
 
+
+with grower_box:
+    grower_editor()
 
 with st.sidebar:
     st.divider()

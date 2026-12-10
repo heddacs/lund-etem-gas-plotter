@@ -265,6 +265,8 @@ def source_time_column(source):
 
 
 def unit_group(kind, name):
+    if kind == "derived":
+        return derived_group(name)
     name = str(name)
     normalized = _norm(name)
     lowered = name.casefold()
@@ -531,6 +533,150 @@ def _event_channel_changes(event):
 
 
 # ---------------------------------------------------------------- experiment model
+# ---------------------------------------------------------------- growers calculator (molar flows, partial pressures)
+# Follows the ETEM growers calculator: vapour pressure log10(p/Torr) = B - A/T, p/P in the bubbler,
+# partial pressure = molar fraction x reactor pressure, plus the tilt correction of the holder.
+GROWER_ROW_KEYS = ["name", "line", "mfcs", "type", "A", "B", "T_C", "P_Torr", "gas_factor", "in_ratio"]
+GROWER_DEFAULT = {
+    "pressure_unit": "Pa",
+    "rows": [
+        {"name": "AsH3", "line": "V", "mfcs": "1+2", "type": "hydride", "gas_factor": 0.861, "in_ratio": True},
+        {"name": "PH3", "line": "V", "mfcs": "3", "type": "hydride", "gas_factor": 2.487, "in_ratio": True},
+        {"name": "TMSb", "line": "V", "mfcs": "9", "type": "bubbler", "A": 1709, "B": 7.73, "T_C": 20,
+         "P_Torr": 750, "gas_factor": 2.4, "in_ratio": True},
+        {"name": "V dilution", "line": "V", "mfcs": "4", "type": "dilution", "gas_factor": 2.4},
+        {"name": "V holder", "line": "V", "mfcs": "7", "type": "holder"},
+        {"name": "TMIn", "line": "III", "mfcs": "10", "type": "bubbler", "A": 3090, "B": 10.62, "T_C": 16,
+         "P_Torr": 998, "gas_factor": 0.5, "in_ratio": True},
+        {"name": "TMAl", "line": "III", "mfcs": "12", "type": "bubbler", "A": 2134, "B": 8.224, "T_C": 18,
+         "P_Torr": 750, "gas_factor": 0.5, "in_ratio": True},
+        {"name": "III dilution", "line": "III", "mfcs": "5", "type": "dilution", "gas_factor": 0.5},
+        {"name": "III holder", "line": "III", "mfcs": "8", "type": "holder"},
+    ],
+}
+PRESSURE_TO_PA = {"Pa": 1.0, "mbar": 100.0, "Torr": 133.322368}
+DERIVED_SUFFIXES = {
+    " molar flow": "Molar flow (\u00b5mol/min)",
+    " partial pressure (MC1)": "Partial pressure (Pa)",
+    " partial pressure (chip)": "Partial pressure (Pa)",
+}
+
+
+def parse_mfcs(text):
+    return [int(n) for n in re.findall(r"\d+", str(text))]
+
+
+def _number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if np.isnan(number) else number
+
+
+def grower_output_rows(rows):
+    """Sources that produce output: hydrides, and bubblers with vapour pressure constants and conditions."""
+    result = []
+    for row in rows:
+        if row.get("type") == "hydride" or (row.get("type") == "bubbler" and all(
+                _number(row.get(k)) is not None for k in ("A", "B", "T_C", "P_Torr")) and row.get("P_Torr")):
+            if str(row.get("name", "")).strip() and parse_mfcs(row.get("mfcs", "")):
+                result.append(row)
+    return result
+
+
+def derived_names(config, with_pressure):
+    names = []
+    for row in grower_output_rows(config["rows"]):
+        names.append(f"{row['name']} molar flow")
+        if with_pressure:
+            names += [f"{row['name']} partial pressure (MC1)", f"{row['name']} partial pressure (chip)"]
+    if grower_output_rows(config["rows"]):
+        names.append("V/III ratio (inlet)")
+        if with_pressure:
+            names.append("V/III ratio (chip)")
+    return names
+
+
+def derived_group(name):
+    for suffix, group in DERIVED_SUFFIXES.items():
+        if str(name).endswith(suffix):
+            return group
+    return "V/III ratio"
+
+
+def tilt_factors(alpha, beta):
+    """Tilt correction factors (V line, III line) of the double-tilt holder with injector."""
+    a, b = float(alpha), float(beta)
+    v = (2.51643 - 0.02618 * a + 6.0343e-5 * a**2 + 1.49139e-4 * a**3 - 2.91609e-6 * a**4 - 1.8886e-6 * a**5
+         + 0.01647 * b + 1.17817e-4 * b**2 + 7.27919e-5 * b**3 - 1.08935e-5 * b**4 + 3.67999e-7 * b**5)
+    iii = (2.19235 - 0.0051 * a - 1.37075e-5 * a**2 + 1.70957e-5 * a**3 - 6.29634e-7 * a**4 - 2.09571e-7 * a**5
+           + 0.007 * b + 4.68211e-5 * b**2 + 8.06234e-5 * b**3 - 3.85854e-6 * b**4 + 1.9907e-7 * b**5)
+    return v, iii
+
+
+def compute_derived(matrix, pressure_pa, config, alpha=0.0, beta=0.0):
+    """{name: Series} of molar flows, partial pressures and V/III ratios over the rows of `matrix` (MFC flows, sccm).
+
+    `pressure_pa` is the reactor (MC1) pressure in Pa on the same index, or None."""
+    rows = config["rows"]
+    index = matrix.index
+
+    def flow(mfcs):
+        total = pd.Series(0.0, index=index)
+        for mfc in parse_mfcs(mfcs):
+            if mfc in matrix.columns:
+                total = total + matrix[mfc].fillna(0.0)
+        return total
+
+    def positive(series):
+        return series.where(series > 0)
+
+    holders, lines = {}, {}
+    for line in ("V", "III"):
+        members = [r for r in rows if r.get("line") == line]
+        holders[line] = sum((flow(r["mfcs"]) for r in members if r.get("type") == "holder"),
+                            pd.Series(0.0, index=index))
+        injected = {id(r): flow(r["mfcs"]) for r in members if r.get("type") != "holder"}
+        total = positive(sum(injected.values(), pd.Series(0.0, index=index)))
+        weighted = sum((injected[id(r)] * (_number(r.get("gas_factor")) or 0.0) for r in members
+                        if r.get("type") != "holder"), pd.Series(0.0, index=index))
+        lines[line] = {"inject": injected, "total": total, "gas_factor": (weighted / total).fillna(0.0)}
+
+    tilt = dict(zip(("V", "III"), tilt_factors(alpha, beta)))
+    weights = {line: holders[line] * tilt[line] for line in holders}
+    weight_sum = positive(weights["V"] + weights["III"])
+    holder_sum = positive(holders["V"] + holders["III"])
+    gas_factor = ((lines["V"]["gas_factor"] * holders["V"] + lines["III"]["gas_factor"] * holders["III"])
+                  / holder_sum).fillna(0.0)
+    molar, chip = {}, {}
+    out = {}
+    for row in grower_output_rows(rows):
+        line = row["line"]
+        fraction = (lines[line]["inject"][id(row)] / lines[line]["total"]).fillna(0.0)
+        carried = 1.0
+        if row["type"] == "bubbler":
+            vapour_mbar = (1013.25 / 760.0) * 10 ** (float(row["B"]) - float(row["A"]) / (float(row["T_C"]) + 273.15))
+            carried = vapour_mbar / (float(row["P_Torr"]) * 1.33322368)
+        sccm = holders[line] * fraction * carried
+        molar[id(row)] = sccm
+        out[f"{row['name']} molar flow"] = sccm * 1e6 / 22400.0
+        if pressure_pa is not None:
+            out[f"{row['name']} partial pressure (MC1)"] = (sccm / holder_sum).fillna(0.0) * pressure_pa
+            line_fraction = (weights[line] / weight_sum).fillna(0.0)
+            on_chip = pressure_pa * gas_factor * line_fraction * tilt[line]
+            chip[id(row)] = (sccm / positive(holders[line])).fillna(0.0) * on_chip
+            out[f"{row['name']} partial pressure (chip)"] = chip[id(row)]
+    in_ratio = [r for r in grower_output_rows(rows) if r.get("in_ratio")]
+    for label, data in (("inlet", molar), ("chip", chip)):
+        group_v = sum((data[id(r)] for r in in_ratio if r["line"] == "V" and id(r) in data), pd.Series(0.0, index=index))
+        group_iii = sum((data[id(r)] for r in in_ratio if r["line"] == "III" and id(r) in data),
+                        pd.Series(0.0, index=index))
+        if data:
+            out[f"V/III ratio ({label})"] = group_v / positive(group_iii)
+    return out
+
+
 class Experiment:
     """Loaded sources, time window and events of one experiment."""
 
@@ -542,6 +688,8 @@ class Experiment:
         self.end = end or ""
         self.align = align
         self.user_events = user_events or []
+        self.grower = None  # growers-calculator settings for this experiment (see GROWER_DEFAULT)
+        self.tilt = (0.0, 0.0)  # holder tilt alpha, beta in degrees
 
     def source_of(self, kind):
         """First source of a kind; several workbook or pressure files are stitched into one source."""
@@ -748,6 +896,8 @@ class Experiment:
                         selections.append((kind, name))
         if self.has_manual_temperature_only:
             selections.append(("manual_temperature", "T set (manual)"))
+        if self.grower and not self._mfc_matrix.empty:
+            selections += [("derived", n) for n in derived_names(self.grower, self._reactor_pressure() is not None)]
         return selections
 
     def default_series(self):
@@ -807,6 +957,8 @@ class Experiment:
         kind, name = selection
         if kind == "manual_temperature":
             return self._manual_temperature_series(selection)
+        if kind == "derived":
+            return self._derived_series(selection)
         source = self.source_of(kind)
         if source is None:
             return None
@@ -828,6 +980,61 @@ class Experiment:
             return None
         return {"selection": selection, "kind": kind, "name": str(name), "label": str(name),
                 "unit_group": unit_group(kind, name), "times": data["Time"].reset_index(drop=True),
+                "values": data["Value"].reset_index(drop=True), "step": False}
+
+    @cached_property
+    def _mfc_matrix(self):
+        """MFC flows (sccm) with one column per MFC number, forward-filled over all log timestamps."""
+        gas = self.gas
+        if gas.empty:
+            return pd.DataFrame()
+        keys = gas["Key"].astype(str)
+        mask = keys.str.fullmatch(r"gas\.MFC\.MFC\d+\.Value")
+        if not mask.any():
+            return pd.DataFrame()
+        sub = pd.DataFrame({"Time": gas.loc[mask, "Time"].to_numpy(),
+                            "MFC": keys[mask].str.extract(r"MFC(\d+)", expand=False).astype(int).to_numpy(),
+                            "Value": pd.to_numeric(gas.loc[mask, "Value_numeric"], errors="coerce").to_numpy()})
+        return sub.pivot_table(index="Time", columns="MFC", values="Value", aggfunc="last").sort_index().ffill()
+
+    def _reactor_pressure(self, index=None):
+        """MC1 pressure in Pa at the given times (nearest reading), or None if there is no MC1 log."""
+        source = self.source_of("pressure")
+        if source is None or "MC1" not in source["df"].columns:
+            return None
+        column = source_time_column(source)
+        if column is None:
+            return None
+        if index is None:
+            return True
+        readings = pd.DataFrame({"Time": pd.to_datetime(np.asarray(self.times(source, column))),
+                                 "P": pd.to_numeric(source["df"]["MC1"], errors="coerce").to_numpy()})
+        readings = readings.dropna().sort_values("Time")
+        merged = pd.merge_asof(pd.DataFrame({"Time": pd.to_datetime(index)}), readings, on="Time",
+                               direction="nearest")
+        unit = (self.grower or {}).get("pressure_unit", "Pa")
+        return pd.Series(merged["P"].to_numpy() * PRESSURE_TO_PA.get(unit, 1.0), index=index)
+
+    def _derived_series(self, selection):
+        config = self.grower
+        matrix = self._mfc_matrix
+        if not config or matrix.empty:
+            return None
+        key = (json.dumps(config, sort_keys=True, default=str), tuple(self.tilt))
+        cache = self.__dict__.setdefault("_derived_cache", {})
+        if key not in cache:
+            pressure = self._reactor_pressure(matrix.index) if self._reactor_pressure() is not None else None
+            cache[key] = compute_derived(matrix, pressure, config, *self.tilt)
+        values = cache[key].get(selection[1])
+        if values is None:
+            return None
+        data = pd.DataFrame({"Time": np.asarray(matrix.index), "Value": values.to_numpy(dtype=float)})
+        data = data.replace([np.inf, -np.inf], np.nan).dropna()
+        data = data.loc[self.in_bounds(data["Time"])]
+        if data.empty:
+            return None
+        return {"selection": selection, "kind": "derived", "name": selection[1], "label": selection[1],
+                "unit_group": derived_group(selection[1]), "times": data["Time"].reset_index(drop=True),
                 "values": data["Value"].reset_index(drop=True), "step": False}
 
     def _manual_temperature_series(self, selection):
