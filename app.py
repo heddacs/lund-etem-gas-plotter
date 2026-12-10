@@ -891,13 +891,6 @@ def experiment_view(i):
             o1.text_input("Chip", key=sk("setup_chip", i))
             o2.number_input("T heating tape (\u00b0C)", value=None, step=5.0, format="%.0f", key=sk("setup_tape", i))
             o3.number_input("T overnight (\u00b0C)", value=None, step=5.0, format="%.0f", key=sk("setup_tnight", i))
-            suggestion = exp.overnight_temperature()
-            if suggestion is not None:
-                value, when = suggestion
-                s1, s2 = st.columns([3, 1], vertical_alignment="center")
-                s1.caption(f"Suggested from Data+ ({when:%d %b %H:%M}): {value:.0f} \u00b0C")
-                s2.button("Use", key=sk("use_tnight", i), on_click=st.session_state.__setitem__,
-                          args=(sk("setup_tnight", i), round(value)))
             t1, t2 = st.columns(2)
             t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
             t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
