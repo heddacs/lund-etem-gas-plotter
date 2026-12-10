@@ -615,10 +615,12 @@ def tilt_factors(alpha, beta):
     return v, iii
 
 
-def compute_derived(matrix, pressure_pa, config, alpha=0.0, beta=0.0):
+def compute_derived(matrix, pressure_pa, config, alpha=0.0, beta=0.0, line_torr=None):
     """{name: Series} of molar flows, partial pressures and V/III ratios over the rows of `matrix` (MFC flows, sccm).
 
-    `pressure_pa` is the reactor (MC1) pressure in Pa on the same index, or None."""
+    `pressure_pa` is the reactor (MC1) pressure in Pa on the same index, or None.
+    `line_torr` optionally maps "V"/"III" to the logged bubbler line pressure (Torr); the row's P_Torr
+    is used where the log is missing or not positive."""
     rows = config["rows"]
     index = matrix.index
 
@@ -657,7 +659,11 @@ def compute_derived(matrix, pressure_pa, config, alpha=0.0, beta=0.0):
         carried = 1.0
         if row["type"] == "bubbler":
             vapour_mbar = (1013.25 / 760.0) * 10 ** (float(row["B"]) - float(row["A"]) / (float(row["T_C"]) + 273.15))
-            carried = vapour_mbar / (float(row["P_Torr"]) * 1.33322368)
+            bubbler_torr = pd.Series(float(row["P_Torr"]), index=index)
+            logged = (line_torr or {}).get(line)
+            if logged is not None:
+                bubbler_torr = logged.where(logged > 0).fillna(bubbler_torr)
+            carried = vapour_mbar / (bubbler_torr * 1.33322368)
         sccm = holders[line] * fraction * carried
         molar[id(row)] = sccm
         out[f"{row['name']} molar flow"] = sccm * 1e6 / 22400.0
@@ -997,6 +1003,27 @@ class Experiment:
                             "Value": pd.to_numeric(gas.loc[mask, "Value_numeric"], errors="coerce").to_numpy()})
         return sub.pivot_table(index="Time", columns="MFC", values="Value", aggfunc="last").sort_index().ffill()
 
+    def _line_pressures_torr(self, index):
+        """Logged bubbler line pressures {"V": PC1, "III": PC2} in Torr (the PCs log kPa), on `index`."""
+        gas = self.gas
+        out = {}
+        if gas.empty:
+            return out
+        keys = gas["Key"].astype(str)
+        for line, pc in (("V", "VPC1"), ("III", "VPC2")):
+            mask = keys == f"gas.VPC.{pc}.Value"
+            if not mask.any():
+                continue
+            readings = pd.DataFrame({"Time": pd.to_datetime(gas.loc[mask, "Time"]).to_numpy(),
+                                     "P": pd.to_numeric(gas.loc[mask, "Value_numeric"], errors="coerce").to_numpy()})
+            readings = readings.dropna().sort_values("Time")
+            if readings.empty:
+                continue
+            merged = pd.merge_asof(pd.DataFrame({"Time": pd.to_datetime(index)}), readings, on="Time",
+                                   direction="backward")
+            out[line] = pd.Series(merged["P"].to_numpy() * 7.50062, index=index)
+        return out
+
     def _reactor_pressure(self, index=None):
         """MC1 pressure in Pa at the given times (nearest reading), or None if there is no MC1 log."""
         source = self.source_of("pressure")
@@ -1024,7 +1051,8 @@ class Experiment:
         cache = self.__dict__.setdefault("_derived_cache", {})
         if key not in cache:
             pressure = self._reactor_pressure(matrix.index) if self._reactor_pressure() is not None else None
-            cache[key] = compute_derived(matrix, pressure, config, *self.tilt)
+            cache[key] = compute_derived(matrix, pressure, config, *self.tilt,
+                                         line_torr=self._line_pressures_torr(matrix.index))
         values = cache[key].get(selection[1])
         if values is None:
             return None

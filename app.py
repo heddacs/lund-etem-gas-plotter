@@ -811,8 +811,9 @@ def experiment_view(i):
                     b1, b2 = st.columns(2)
                     b1.number_input(f"{row['name']} bubbler T (deg C)", value=float(row.get("T_C") or 20.0),
                                     step=1.0, format="%.1f", key=sk(f"gT|{row['name']}", i))
-                    b2.number_input(f"{row['name']} bubbler P (Torr)", value=float(row.get("P_Torr") or 750.0),
-                                    step=10.0, format="%.0f", key=sk(f"gP|{row['name']}", i))
+                    b2.number_input(f"{row['name']} bubbler P (Torr, fallback)", value=float(row.get("P_Torr") or 750.0),
+                                    step=10.0, format="%.0f", key=sk(f"gP|{row['name']}", i),
+                                    help="Used only when the log has no PC1/PC2 (VPC) pressure for this line.")
             t1, t2 = st.columns(2)
             t1.number_input("Tilt alpha (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_a", i))
             t2.number_input("Tilt beta (deg)", value=0.0, step=1.0, format="%.1f", key=sk("tilt_b", i))
