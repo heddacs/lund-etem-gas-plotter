@@ -162,7 +162,7 @@ def load_experiment(i):
             tick("data", 0.65, "Preparing channels...")
             state["experiment"].series_options()
             tick("data", 0.85, "Finding gas setpoint changes...")
-            state["experiment"].events
+            _ = state["experiment"].events
     for bar in bars.values():
         bar.empty()
     if data_changed:
