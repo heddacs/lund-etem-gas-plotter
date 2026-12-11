@@ -59,3 +59,37 @@ def test_invalid_window_is_rejected():
 def test_unsupported_file_is_rejected():
     with pytest.raises(ValueError):
         core.load_data_file("notes.docx", b"")
+
+
+def test_schematic_history_uses_reported_states_not_commands():
+    payload = (
+        b"STATE,24-Apr-2025 10:02:00.000,gas.Valves.SV1,'closed'\n"
+        b"ACTION,24-Apr-2025 10:01:00.000,gas.Valves.SV1,'open'\n"
+        b"STATE,24-Apr-2025 10:00:00.000,gas.Valves.SV1,'open'\n"
+        b"STATE,24-Apr-2025 10:00:00.000,gas.MFC.MFC7.Value,1.5\n"
+        b"STATE,24-Apr-2025 10:01:00.000,gas.MFC.MFC7.Value,bad\n"
+    )
+    history = core.schematic_history(core.load_data_file("gas.csv", payload))
+    start = int(pd.Timestamp("2025-04-24 10:00").value // 1_000_000)
+    assert history["channels"]["gas.Valves.SV1"] == [[start, "open"], [start + 120000, "closed"]]
+    assert history["channels"]["gas.MFC.MFC7.Value"] == [[start, 1.5], [start + 60000, None]]
+    assert history["start"] == start and history["end"] == start + 120000
+
+
+def test_schematic_history_handles_unavailable_and_invalid_valve_states():
+    assert core.schematic_history([]) is None
+    payload = b"STATE,24-Apr-2025 10:00:00.000,gas.Valves.SV1,'unknown'\n"
+    history = core.schematic_history(core.load_data_file("gas.csv", payload))
+    assert history["channels"]["gas.Valves.SV1"][0][1] is None
+
+
+def test_schematic_history_retains_connection_boundaries():
+    payload = (
+        b"GENERAL,24-Apr-2025 10:00:00.000,gas.,Connected to device\n"
+        b"STATE,24-Apr-2025 10:00:01.000,gas.Valves.SV1,'open'\n"
+        b"GENERAL,24-Apr-2025 10:01:00.000,gas.,Disconnected from device\n"
+        b"GENERAL,24-Apr-2025 10:02:00.000,gas.,Connected to device\n"
+    )
+    history = core.schematic_history(core.load_data_file("gas.csv", payload))
+    start = int(pd.Timestamp("2025-04-24 10:00").value // 1_000_000)
+    assert history["connections"] == [[start, True], [start + 60000, False], [start + 120000, True]]

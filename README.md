@@ -78,6 +78,14 @@ files with the upload boxes instead of folders.
 - **Channel colours, y-axis limits and overlays**: set colours and fixed y limits. A max of `0` means
   automatic. *Auto range ignores extreme values* stops a few spikes from squashing the plot.
 - **Time window**: set the date and start/end times. *Reset window* restores the default.
+- **Gas-handling schematic**: each experiment's *Update schematic* button selects the current image time in the
+  shared, read-only diagram. Its experiment selector and time slider also work without images. Valves and
+  instruments show the latest recorded `STATE` at or before that time; hover for the observation time.
+  Grey valves and `--` indicate unknown values. Values outside the log, during a recorded disconnection, or
+  from before a reconnection are unknown; an older observation may no longer be current. Gas-source labels
+  use the growers-calculator MFC mapping. Readings show one decimal by default; use the decimal controls to
+  show up to eight, without changing the recorded values. Drag the schematic time slider in ten-second
+  steps, or use its arrow keys to move one minute.
 - **Events on the plot** and **Add / remove manual entries**: show gas changes, add notes, gas
   changes or temperature setpoints. In folder mode they are saved next to your data as
   `etem_manual_annotations.json`. In the web app, download that file and load it again next time.

@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import uuid
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -20,6 +21,7 @@ import streamlit.components.v1 as components
 from PIL import Image
 
 import etem_core as core
+import schematic
 
 MAX_POINTS = 4000
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
@@ -40,7 +42,9 @@ if pending:
     st.session_state.update(pending)
 
 st.title("ETEM gas, temperature and image plotter")
+schematic_box = st.container()
 grower_box = st.container()  # filled further down, before the project block reads its values
+schematic_channel = st.session_state.setdefault("schematic_channel", f"etem-schematic-{uuid.uuid4()}")
 
 
 def sk(name, i):
@@ -767,13 +771,13 @@ def notes_file_button(i, state, exp):
     text = experiment_notes_text(i, state, exp)
     folder = st.session_state.get(sk("folder", i), "").strip().strip('"')
     if local and folder and Path(folder).is_dir():
-        if st.button("Save experiment notes (.txt)", key=sk("notesave", i),
-                     help="Writes experiment_notes.txt in the data folder: setup, notes and event log."):
-            target = Path(folder) / "experiment_notes.txt"
+        if st.button("Save experiment notes (.md)", key=sk("notesave", i),
+                     help="Writes experiment_notes.md in the data folder: setup, notes and event log."):
+            target = Path(folder) / "experiment_notes.md"
             target.write_text(text, encoding="utf-8")
             st.success(f"Saved {target}")
     else:
-        st.download_button("Download experiment notes (.txt)", text, file_name=f"experiment_{i + 1}_notes.txt",
+        st.download_button("Download experiment notes (.md)", text, file_name=f"experiment_{i + 1}_notes.md",
                            key=sk("notesdl", i))
 
 
@@ -871,6 +875,8 @@ def experiment_view(i):
                             height=image_height + 75)
         elif state.get("skipped"):
             st.caption("No images with a timestamp.")
+        components.html(schematic.update_button(
+            i, channel, [r["time"].strftime("%Y-%m-%dT%H:%M:%S") for r in images], schematic_channel), height=45)
         with st.expander("Experiment setup", expanded=True):
             h1, h2 = st.columns(2, vertical_alignment="bottom")
             h1.selectbox("Holder", ["", "1", "2", "3", "4", "5", "6", "7", "8"], key=sk("setup_holder", i))
@@ -1098,6 +1104,28 @@ for i in range(int(count)):
         st.caption(f"{len(state['skipped'])} images skipped: no acquisition timestamp.")
     if state["sources"] or state["images"]:
         experiment_view(i)
+
+schematic_experiments = []
+source_names = {}
+for row in grower_config()["rows"]:
+    if row.get("type") in {"bubbler", "hydride"}:
+        for number in core.parse_mfcs(row.get("mfcs", "")):
+            source_names.setdefault(str(number), []).append(row["name"])
+source_names = {number: " / ".join(names) for number, names in source_names.items()}
+for i in range(int(count)):
+    state = st.session_state.get(sk("state", i), {})
+    exp = state.get("experiment")
+    history = exp.schematic_history if exp else None
+    if history:
+        schematic_experiments.append({"id": i, "name": state["name"], "sources": source_names, **history})
+
+with schematic_box:
+    st.header("Gas-handling schematic")
+    if schematic_experiments:
+        st.iframe(schematic.schematic_html(schematic_experiments, schematic_channel),
+                  height="content", alt="Gas-handling schematic")
+    else:
+        st.info("Load an experiment with a gas-host log to view the schematic.")
 
 st.divider()
 st.header("Compare experiments")

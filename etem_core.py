@@ -100,6 +100,46 @@ def read_gas_log(name, payload):
     return {"name": name, "kind": "gas", "df": frame}
 
 
+def schematic_history(sources):
+    """Recorded device states for the schematic, without treating commands as feedback."""
+    frames = [source["df"] for source in sources if source["kind"] == "gas"]
+    if not frames:
+        return None
+    gas = pd.concat(frames, ignore_index=True, sort=False)
+    if gas.empty:
+        return None
+    gas = gas.dropna(subset=["Time"]).sort_values("Time", kind="stable")
+    keys = (
+        {f"gas.Valves.SV{n}" for n in range(1, 31)}
+        | {f"gas.MFC.MFC{n}.Value" for n in range(1, 13)}
+        | {f"gas.PT.PT{n}" for n in range(1, 10)}
+        | {f"gas.VPC.VPC{n}.Value" for n in range(1, 3)}
+        | {f"gas.VC.VC{n}" for n in range(1, 4)}
+    )
+    states = gas.loc[gas["Record"].eq("STATE") & gas["Key"].isin(keys),
+                     ["Time", "Key", "Value", "Value_numeric"]]
+    channels = {}
+    for key, group in states.groupby("Key", sort=False):
+        valve = key.startswith("gas.Valves.")
+        values = group["Value"].str.lower().where(group["Value"].str.lower().isin(["open", "closed"])) if valve else (
+            group["Value_numeric"].where(np.isfinite(group["Value_numeric"])))
+        channels[key] = [
+            [int(timestamp.value // 1_000_000), None if pd.isna(value) else value if valve else float(value)]
+            for timestamp, value in zip(group["Time"], values)
+        ]
+    connections = gas.loc[
+        gas["Record"].eq("GENERAL") & gas["Value"].str.lower().isin(
+            ["connected to device", "disconnected from device"]), ["Time", "Value"]
+    ]
+    return {
+        "start": int(gas["Time"].iloc[0].value // 1_000_000),
+        "end": int(gas["Time"].iloc[-1].value // 1_000_000),
+        "channels": channels,
+        "connections": [[int(row.Time.value // 1_000_000), row.Value.lower() == "connected to device"]
+                        for row in connections.itertuples(index=False)],
+    }
+
+
 def load_data_file(name, payload):
     """Return the data sources contained in one file, detecting its format."""
     lower = name.casefold()
@@ -721,6 +761,10 @@ class Experiment:
         frame["Key"] = frame["Key"].astype(str)
         frame["Time"] = pd.to_datetime(frame["Time"], errors="coerce")
         return frame.dropna(subset=["Time"]).sort_values("Time").drop_duplicates(["Time", "Key"], keep="last")
+
+    @cached_property
+    def schematic_history(self):
+        return schematic_history(self.sources)
 
     @cached_property
     def log_reference_date(self):
