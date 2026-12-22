@@ -21,7 +21,7 @@ This is the fast way. The app reads your folders directly, nothing is uploaded, 
 leaves your computer. These steps are for Windows.
 
 **1. Install Python (once)**
-Download Python 3.10 or newer from https://www.python.org/downloads/. In the installer, tick
+Download Python 3.11 or newer from https://www.python.org/downloads/. In the installer, tick
 **"Add python.exe to PATH"** before you click Install.
 
 **2. Download this app (once)**
@@ -31,7 +31,8 @@ Unzip it somewhere you can find it, for example `C:\ETEM-plotter`.
 **3. Start it**
 Open the unzipped folder and double-click **`run.bat`**.
 
-- The first start installs what the app needs and takes a few minutes. Later starts take seconds.
+- The first start creates a Python environment and installs the dependencies. Each later start checks
+  the dependencies again; an internet connection may be needed. Installation errors appear in the terminal.
 - The terminal will open. Leave it open while you use the app.
 - Your web browser opens the app at http://localhost:8501. If it does not, type that address in
   yourself.
@@ -53,6 +54,8 @@ Close the terminal.
 | Problem | Fix |
 |---|---|
 | "Python was not found" | Reinstall Python and tick **Add python.exe to PATH**, then run `run.bat` again. |
+| Python environment cannot start or is older than 3.11 | Install Python 3.11 or newer, rename the app folder's `.venv` to `.venv-old`, and run `run.bat` again to create a fresh environment. You can remove `.venv-old` after confirming the app works. |
+| Dependency installation failed or "No module named streamlit" | Check the terminal error and your internet connection, then run the latest `run.bat` again. If using an older download, update it first or run `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` in the app folder. |
 | Nothing opens in the browser | Open http://localhost:8501 manually. |
 | "Port 8501 is already in use" | The app is already running in another terminal window. Close it and start again. |
 | Windows blocks `run.bat` | Right-click it, choose **Properties**, tick **Unblock**, then try again. |
